@@ -1748,7 +1748,7 @@ footer {
     <li><a href="#contact">Contact</a></li>
   </ul>
   <div class="nav-actions">
-    <a href="/app/login.html" class="nav-login">Login</a>
+    <a href="/admin/login" class="nav-login">Login</a>
     <a href="#contact" class="nav-cta">Book a Call</a>
   </div>
   <button class="nav-hamburger" id="navToggle" aria-label="Open navigation" aria-expanded="false" aria-controls="navOverlay">
@@ -1765,7 +1765,7 @@ footer {
   <a href="#industries" onclick="closeNav()">Industries</a>
   <a href="#custom-software" onclick="closeNav()">Custom Builds</a>
   <a href="#contact" onclick="closeNav()">Contact</a>
-  <a href="/app/login.html" onclick="closeNav()">Login</a>
+  <a href="/admin/login" onclick="closeNav()">Login</a>
   <a href="#contact" class="nav-mobile-cta-link" onclick="closeNav()">Book a Call</a>
 </div>
 

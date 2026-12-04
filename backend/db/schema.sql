@@ -1,98 +1,163 @@
+PRAGMA foreign_keys = ON;
+
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  email TEXT UNIQUE NOT NULL,
+  email TEXT UNIQUE NOT NULL COLLATE NOCASE,
   password_hash TEXT NOT NULL,
   name TEXT NOT NULL,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS clients (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
-  email TEXT UNIQUE NOT NULL,
-  phone TEXT,
-  company TEXT,
-  notes TEXT,
-  -- Where the client sits in our delivery pipeline (shown on the admin dashboard)
-  stage TEXT CHECK(stage IN ('lead', 'discovery', 'proposal', 'building', 'launched', 'maintenance', 'churned')) NOT NULL DEFAULT 'lead',
-  stripe_customer_id TEXT UNIQUE,
-  -- Client portal login. Set by an admin; NULL password_hash means the client cannot log in yet.
-  password_hash TEXT,
-  portal_enabled INTEGER NOT NULL DEFAULT 0,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  email TEXT NOT NULL,
+  company TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS services (
+CREATE TABLE IF NOT EXISTS proposals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id INTEGER NOT NULL REFERENCES clients(id),
+  token TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'sent', 'viewed', 'signed', 'void')),
+  title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  prepared_for TEXT NOT NULL DEFAULT '',
+  problem_summary TEXT NOT NULL DEFAULT '',
+  needs_intro TEXT NOT NULL DEFAULT '',
+  build_label TEXT NOT NULL DEFAULT 'Full Build-Out',
+  build_fee_cents INTEGER NOT NULL DEFAULT 0,
+  build_detail TEXT NOT NULL DEFAULT '',
+  monthly_label TEXT NOT NULL DEFAULT 'Monthly License & Service',
+  monthly_cents INTEGER NOT NULL DEFAULT 0,
+  monthly_detail TEXT NOT NULL DEFAULT '',
+  addon_note TEXT NOT NULL DEFAULT '',
+  terms_json TEXT NOT NULL DEFAULT '[]',
+  changes_note TEXT NOT NULL DEFAULT '',
+  source_pdf_path TEXT,
+  source_pdf_sha256 TEXT,
+  source_pdf_name TEXT,
+  content_hash TEXT,
+  content_snapshot TEXT,
+  locked_at TEXT,
+  first_viewed_at TEXT,
+  last_viewed_at TEXT,
+  view_count INTEGER NOT NULL DEFAULT 0,
+  signed_pdf_path TEXT,
+  revoked_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS proposal_work_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  area TEXT NOT NULL,
+  how_handled TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS proposal_stages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
   name TEXT NOT NULL,
-  description TEXT,
-  price_cents INTEGER NOT NULL,
-  billing_interval TEXT CHECK(billing_interval IN ('monthly', 'annual', 'one_time')) NOT NULL DEFAULT 'monthly',
-  stripe_price_id TEXT,
-  active INTEGER NOT NULL DEFAULT 1,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  window_label TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  approved_when TEXT NOT NULL DEFAULT '',
+  fee_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'approved'))
 );
 
-CREATE TABLE IF NOT EXISTS client_services (
+CREATE TABLE IF NOT EXISTS proposal_needs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE RESTRICT,
-  status TEXT CHECK(status IN ('active', 'paused', 'cancelled')) NOT NULL DEFAULT 'active',
-  stripe_subscription_id TEXT,
-  started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  ended_at DATETIME,
-  notes TEXT,
-  UNIQUE(client_id, service_id)
+  proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  text TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS projects (
+CREATE TABLE IF NOT EXISTS proposal_views (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  description TEXT,
-  status TEXT CHECK(status IN ('pending', 'in_progress', 'completed', 'on_hold')) NOT NULL DEFAULT 'pending',
-  due_date DATE,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+  viewed_at TEXT NOT NULL,
+  ip TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS signatures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  proposal_id INTEGER NOT NULL UNIQUE REFERENCES proposals(id) ON DELETE CASCADE,
+  signer_name TEXT NOT NULL,
+  signer_title TEXT NOT NULL,
+  signer_company TEXT NOT NULL,
+  signer_email TEXT NOT NULL,
+  agreed INTEGER NOT NULL,
+  signed_at TEXT NOT NULL,
+  ip TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  content_hash TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS work_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+  entry_date TEXT NOT NULL,
+  description TEXT NOT NULL,
+  hours REAL,
+  status TEXT NOT NULL DEFAULT 'done' CHECK (status IN ('note', 'in_progress', 'done', 'blocked')),
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS work_attachments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id INTEGER NOT NULL REFERENCES work_entries(id) ON DELETE CASCADE,
+  stored_name TEXT NOT NULL,
+  original_name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS invoices (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE RESTRICT,
-  stripe_invoice_id TEXT UNIQUE,
+  proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+  stage_id INTEGER REFERENCES proposal_stages(id) ON DELETE SET NULL,
+  number TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('draft', 'open', 'paid', 'void')),
+  due_date TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
   amount_cents INTEGER NOT NULL,
-  description TEXT,
-  status TEXT CHECK(status IN ('draft', 'open', 'paid', 'void', 'uncollectible')) NOT NULL DEFAULT 'draft',
-  due_date DATE,
-  paid_at DATETIME,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  paid_at TEXT,
+  payment_method TEXT,
+  stripe_session_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS payment_methods (
+CREATE TABLE IF NOT EXISTS invoice_lines (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  stripe_payment_method_id TEXT UNIQUE NOT NULL,
-  type TEXT CHECK(type IN ('card', 'us_bank_account')) NOT NULL,
-  last4 TEXT NOT NULL,
-  brand TEXT,
-  is_default INTEGER NOT NULL DEFAULT 0,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  description TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  unit_amount_cents INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS quotes (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  number TEXT,
-  title TEXT NOT NULL,
-  description TEXT,
-  amount_cents INTEGER NOT NULL,
-  status TEXT CHECK(status IN ('draft', 'sent', 'accepted', 'declined', 'expired')) NOT NULL DEFAULT 'draft',
-  valid_until DATE,
-  accepted_at DATETIME,
-  -- If accepting the quote generated an invoice, link it here
-  invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  csrf_token TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_proposals_token ON proposals(token);
+CREATE INDEX IF NOT EXISTS idx_proposals_client ON proposals(client_id);
+CREATE INDEX IF NOT EXISTS idx_views_proposal ON proposal_views(proposal_id);
+CREATE INDEX IF NOT EXISTS idx_invoices_proposal ON invoices(proposal_id);
+CREATE INDEX IF NOT EXISTS idx_invoice_lines_invoice ON invoice_lines(invoice_id);
+CREATE INDEX IF NOT EXISTS idx_work_proposal ON work_entries(proposal_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON admin_sessions(expires_at);

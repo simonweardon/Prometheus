@@ -1,18 +1,30 @@
-# Runs the all-in-one Prometheus image (marketing site + client portal +
-# billing API in one container) with a persistent volume for the database.
+# Local marketing site + portal. Demo data is fictional and only created when
+# SEED_DEMO=1. Do not use these defaults on Railway.
 #
-#   JWT_SECRET=$(openssl rand -hex 32) docker compose up --build
-# then open http://localhost:8080  (Client Login is in the top-right nav).
+#   docker compose up --build
+#   open http://localhost:8080
 services:
   app:
     build: .
     environment:
       PORT: "8080"
-      JWT_SECRET: "${JWT_SECRET:-please-change-this-in-production}"
-      NODE_ENV: "${NODE_ENV:-development}"
-      # Optional: real online payments. Leave blank to track billing manually.
+      NODE_ENV: development
+      SEED_DEMO: "1"
+      SESSION_SECRET: "${SESSION_SECRET:-local-dev-session-secret}"
+      ADMIN_EMAIL: "${ADMIN_EMAIL:-admin@example.com}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-changeme-dev-only}"
+      ADMIN_NAME: "${ADMIN_NAME:-Simon}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost:8080}"
+      NOTIFY_EMAIL: "${NOTIFY_EMAIL:-admin@example.com}"
+      NOTIFY_ON_FIRST_VIEW: "${NOTIFY_ON_FIRST_VIEW:-true}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      SMTP_FROM: "${SMTP_FROM:-}"
       STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
       STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+      STRIPE_PAYMENT_METHOD_TYPES: "${STRIPE_PAYMENT_METHOD_TYPES:-card}"
     volumes:
       - prometheus-data:/data
     ports:

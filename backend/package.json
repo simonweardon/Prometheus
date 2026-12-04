@@ -1,24 +1,33 @@
 {
   "name": "prometheus-backend",
-  "version": "1.0.0",
-  "description": "Prometheus client management backend",
+  "version": "2.0.0",
+  "description": "Prometheus Solutions proposal portal, work log, and invoicing",
   "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
     "migrate": "node db/migrate.js",
-    "create-admin": "node db/createAdmin.js"
+    "seed": "SEED_DEMO=1 node db/migrate.js",
+    "create-admin": "node db/createAdmin.js",
+    "test": "node --test --test-concurrency=1"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
-    "better-sqlite3": "^9.4.3",
-    "cors": "^2.8.5",
+    "better-sqlite3": "^11.10.0",
+    "cookie-parser": "^1.4.7",
     "dotenv": "^16.4.5",
-    "express": "^4.18.3",
-    "jsonwebtoken": "^9.0.2",
-    "stripe": "^14.21.0"
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.3",
+    "pdf-lib": "^1.17.1",
+    "stripe": "^17.7.0"
   },
   "devDependencies": {
-    "nodemon": "^3.1.0"
+    "nodemon": "^3.1.0",
+    "supertest": "^7.1.0"
   }
 }
