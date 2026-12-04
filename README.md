@@ -1,121 +1,124 @@
-# Prometheus
+# Prometheus Solutions
 
-A single-page marketing site served by nginx (`First` → `index.html`).
+The public marketing site for [Prometheus Solutions](https://getprometheussolutions.com), plus a private proposal and client portal.
 
-## Current state: Prometheus Solutions (fire theme), SMB offer
+The homepage is the single file `First`. nginx serves it as `/`. Nothing in this README changes that page except the Login link, which now opens `/admin/login`.
 
-The live site (`First`) uses the original **Prometheus Solutions** fire-themed
-styling, with copy aligned to the SMB commercial model:
+## Where the site runs
 
-- Fixed-scope first AI agent / use-case build (~30-day build-out); dollar pricing disclosed on the diagnostic call / proposal only
-- Optional monthly license & service after go-live (terms on the call)
-- Flat-quoted add-on workflows when expanding
-- Platform-agnostic stack messaging (OpenClaw as open-source/self-hosted — not proprietary)
-- Custom software kept secondary ("when off-the-shelf won't fit")
+Production is the Railway project **Prometheus Solutions**, service **Prometheus Solutions Website**.
 
-Earlier trims still apply: large decorative illustrations and the "Companies we've
-transformed" logos section remain removed. The manifesto uses a single-column layout.
+- Source: `simonweardon/Prometheus`, branch `main`
+- Builder: the root `Dockerfile` (Railway uses a Dockerfile when the repo has one)
+- Public URL: `https://getprometheussolutions.com`
+- Railway URL: `https://prometheus-production-ce5e.up.railway.app`
+- Region: `us-west2`, one replica
+- Volume `prometheus-data` mounted at `/data` (SQLite and uploads)
 
-### Backups / history
+There is no separate backend service and no Postgres database on this project. The image runs nginx and Node together. nginx serves the marketing site and proxies `/admin`, `/portal`, `/webhooks`, and `/health` to Node on `127.0.0.1:3001`.
 
-- [`prometheus-original.html`](./prometheus-original.html) is the untouched
-  original Prometheus Solutions page, illustrations included. Restore it with
-  `cp prometheus-original.html First`.
-- The short-lived "Renaissance Dynamics" restyle lives in git history if it is
-  ever wanted again.
+The previous portal (password logins, quotes, a different invoice table) lived in `/data/prometheus.db`. This app does not open that file. It creates `/data/portal.db` beside it. Old rows stay on the volume and are not imported, because they are a different product.
 
-The root `Dockerfile` builds a single all-in-one image: nginx serves the `First`
-file as the marketing site and reverse-proxies the client portal + billing API
-(see below) to a Node backend running inside the same container.
+## The portal
 
-## Client tracking & billing system (`backend/`)
+Simon writes a proposal in `/admin` (structured form and/or a PDF) and gets one unguessable link. The client opens `/portal/<token>` with no account. After they sign, that same link is their portal: stages, the work log, and invoices.
 
-A Node/Express + SQLite backend powers an **admin dashboard** and a
-**client portal**, both styled to match the marketing site.
+- **Proposals** follow the two-page Prometheus shape: problem, the work the agent takes over, stages with an “approved when” line, what we’ll need, investment (build fee paid per stage, plus a monthly license), terms, and a two-party signature block.
+- **Views.** Each client open records the time, IP, and user agent. Admin shows the first view, the last view, and the count. Opening the link while signed in as admin does not count.
+- **Signing.** Full name, title, company, email, an agree checkbox, and Sign. The audit row stores the time, IP, user agent, and the SHA-256 of the exact version. That version locks. A signed PDF (the proposal, or the uploaded PDF, plus a certificate page) is stored for both sides.
+- **Work log.** Date, description, optional hours, status, and an optional attachment.
+- **Invoices.** Line items, due date, `PS-YYYY-####`, optional tie to a stage, PDF, mark paid, and an outstanding total. Draft invoices stay off the client page.
+- **Stripe** is optional. With no keys, nothing tries to charge a card. With `STRIPE_SECRET_KEY`, the client gets a Pay button that opens Stripe Checkout. Add `us_bank_account` only if that Stripe account has ACH enabled.
 
-- **Admin** (staff) log in from the **Client Login** button in the nav and land
-  on a dashboard of every client: their delivery **stage** (lead → discovery →
-  proposal → building → launched → maintenance → churned), services, projects,
-  invoices and quotes. Admins can create clients, raise quotes, convert a quote
-  into an invoice, create invoices, and grant a client portal access.
-- **Clients** log in to see their own services, projects, invoices and quotes;
-  **pay invoices** online (via Stripe's hosted payment page), and accept or
-  decline quotes.
-
-Roles are separated: staff live in the `users` table, clients in the `clients`
-table, and JWTs carry a `role` (`admin` vs `client`) that scopes every route.
-
-### Run it (one container)
-
-Build and run the root `Dockerfile` — it starts the backend and nginx together,
-so the **Client Login** button works out of the box:
-
-```bash
-docker build -t prometheus .
-docker run -p 8080:8080 -e JWT_SECRET=$(openssl rand -hex 32) \
-  -v prometheus-data:/data prometheus
-# open http://localhost:8080  →  Client Login is in the top-right nav
-```
-
-Or with compose (adds a persistent volume for you):
-
-```bash
-JWT_SECRET=$(openssl rand -hex 32) docker compose up --build
-```
-
-Default dev credentials (seeded on first run, non-production only). The image
-defaults to `NODE_ENV=production`, so these are never created on a real deploy;
-compose sets `NODE_ENV=development`, and with `docker run` add
-`-e NODE_ENV=development` to get them:
-
-- Admin: `admin@example.com` / `changeme`
-- Demo client: `client@example.com` / `changeme`
-
-Mount a volume at `/data` (as above) to persist the SQLite database across
-restarts; without it, data is reset when the container is recreated.
-
-#### Admin accounts
-
-Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` (optionally `ADMIN_NAME`) and that admin
-is created on startup (create-only — it won't overwrite a password you later
-change in the app). The image ships with a default admin
-(`simon@getprometheussolutions.com`); **override it at deploy time** and change
-the password after first login for proper secret hygiene.
-
-To create or reset an admin against a running/existing database:
-
-```bash
-# in the backend dir, or: docker exec <container> sh -c 'cd /usr/src/app/backend && ...'
-npm run create-admin -- you@example.com 'a-strong-password' 'Your Name'
-# omit the password to have a strong one generated and printed once
-```
-
-### Run just the backend (local dev)
+## Local setup
 
 ```bash
 cd backend
-cp .env.example .env        # set JWT_SECRET, and Stripe keys for live billing
+cp .env.example .env
+# set SESSION_SECRET and ADMIN_PASSWORD (12+ characters)
 npm install
-npm run migrate             # creates the SQLite DB + seeds admin (+ demo client)
-npm start                   # serves the API + portal on PORT (default 3001)
+npm test
+npm start
 ```
 
-### How the pieces fit / deployment
+Admin: `http://localhost:3001/admin/login`  
+Marketing page (when you run Node directly): `http://localhost:3001/`
 
-The portal pages are served by the backend at `/app/login.html`,
-`/app/admin.html` and `/app/portal.html`. nginx reverse-proxies `/app` and the
-API paths to the backend. In the all-in-one image the backend runs on
-`127.0.0.1:3001`; two env vars control the wiring if you split them apart:
+Fictional sample proposals (Harbor & Pine Studio and Northline Supply Co., both `@*.example`):
 
-- `BACKEND_ORIGIN` — where the backend is reachable (default
-  `http://127.0.0.1:3001`; set e.g. `http://backend:3001` to target another
-  container).
-- `NGINX_RESOLVER` — DNS used to resolve that host at request time (default
-  `127.0.0.11`, Docker's embedded DNS; only used when `BACKEND_ORIGIN` is a
-  hostname rather than an IP).
+```bash
+SEED_DEMO=1 npm run seed
+```
 
-nginx resolves the backend **at request time**, so it still boots and serves the
-marketing site even if the backend is unavailable (those paths return `502`
-rather than nginx crashing at startup). Stripe is optional: without keys the
-system runs in a "manual" mode (invoices/quotes are tracked but not charged
-online).
+Or the whole site in Docker, with sample data and a local-only admin password:
+
+```bash
+docker compose up --build
+# http://localhost:8080
+# admin@example.com / changeme-dev-only
+```
+
+`npm run create-admin -- you@example.com 'a-long-password' 'Your Name'` creates or resets the admin. Omit the password and one is generated and printed once. Startup will not overwrite a password you already set.
+
+## Tests
+
+```bash
+cd backend && npm test
+```
+
+Covers the signing flow (one signature, lock, hash, signed PDF, rejected edits), token access (unknown, revoked, rotated, and no cross-proposal invoice access), view counting and the first-view email, CSRF on admin posts, and invoice totals including outstanding after paid and void.
+
+## Deploy on Railway
+
+Do this yourself. This repo does not create projects, databases, domains, or keys.
+
+The service already deploys `main` from this Dockerfile and already has the `/data` volume. Merging to `main` is the deploy. Before you merge, set variables on **Prometheus Solutions Website** (service settings → Variables). Railway restarts the service when they change. Paste the secrets yourself; they are not in git.
+
+Required:
+
+| Variable | Value |
+| --- | --- |
+| `SESSION_SECRET` | `openssl rand -hex 32` |
+| `ADMIN_EMAIL` | `simon@getprometheussolutions.com` |
+| `ADMIN_PASSWORD` | a new password, at least 12 characters |
+| `ADMIN_NAME` | `Simon` |
+| `PUBLIC_BASE_URL` | `https://getprometheussolutions.com` |
+
+The image used to bake an admin password into the Dockerfile. That is removed. The old value is in git history, so treat it as public and do not reuse it. There are currently no custom variables on the service, which means that baked-in password is what production would have been using. Set a new one before the new image boots, or set it immediately after and let Railway restart: the admin row is created on startup only when `ADMIN_EMAIL` does not exist yet.
+
+Email, when you want the first-open and signed notifications:
+
+| Variable | Value |
+| --- | --- |
+| `NOTIFY_EMAIL` | `simon@getprometheussolutions.com` |
+| `NOTIFY_ON_FIRST_VIEW` | `true` (set `false` to keep recording views without emailing) |
+| `SMTP_HOST` | your SMTP host |
+| `SMTP_PORT` | `587` (or `465`) |
+| `SMTP_USER` | SMTP username |
+| `SMTP_PASS` | SMTP password |
+| `SMTP_FROM` | `Prometheus Solutions <simon@getprometheussolutions.com>` |
+
+If `SMTP_HOST` is empty, signing and viewing still work. The server logs that mail was skipped.
+
+Stripe, only if you want card or ACH checkout. Leave these unset otherwise. Do not put keys in the repo.
+
+| Variable | Value |
+| --- | --- |
+| `STRIPE_SECRET_KEY` | secret key from the Stripe dashboard |
+| `STRIPE_WEBHOOK_SECRET` | signing secret for the endpoint below |
+| `STRIPE_PAYMENT_METHOD_TYPES` | `card`, or `card,us_bank_account` once ACH is enabled on that Stripe account |
+
+Webhook endpoint: `https://getprometheussolutions.com/webhooks/stripe`  
+Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`.  
+Returning from Checkout also marks the invoice paid when Stripe reports `payment_status=paid`, so a missing webhook does not strand a successful card payment. ACH usually clears on `async_payment_succeeded`.
+
+Leave the volume mounted at `/data`. Do not point `DB_PATH` at `/data/prometheus.db`.
+
+After deploy, sign in at `https://getprometheussolutions.com/admin/login`. Health check: `https://getprometheussolutions.com/health` returns `{"status":"ok"}`.
+
+## Decisions
+
+- **SQLite on the existing volume**, not a new Postgres service. The live site is already one container with a disk at `/data`, and Postgres is not attached to this Railway project. Adding a database service would be a hosting change. SQLite is enough for one admin and a modest number of proposals. `DATA_DIR` and `DB_PATH` are the knobs if that ever moves.
+- **Cookie session, not a bearer token.** The admin cookie is httpOnly, SameSite=Lax, and Secure in production. State-changing admin requests need a CSRF token. Login is rate-limited. Passwords are bcrypt hashes. Client links are 256-bit tokens and can be revoked or rotated.
+- **Stripe Checkout, not Stripe Invoices.** Checkout covers card and ACH without creating Stripe customers first, and the portal still works with the keys unset.
+- **Demo data is fictional** and only loads when `SEED_DEMO=1`. The sample proposal PDF used as a format reference is not in the repo.

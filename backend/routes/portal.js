@@ -1,146 +1,227 @@
-const router = require('express').Router();
-const { getDb } = require('../db/database');
-const stripe = require('../services/stripeService');
+const fs = require('fs');
+const express = require('express');
+const { HttpError } = require('../lib/httpError');
+const { parseSigner } = require('../lib/formParse');
+const { buildProposalPdf, buildSignedPdf, buildInvoicePdf } = require('../lib/pdf');
+const { paymentsEnabled, createCheckoutSession, retrieveSession } = require('../lib/payments');
+const { sendMail, notifyAddress, firstViewEmailsEnabled } = require('../lib/mailer');
+const { limiter } = require('../middleware/auth');
+const { renderPortal, renderMissing } = require('../views/portalPage');
+const {
+  findByToken, loadProposal, recordView, signProposal, storeSignedPdf,
+  attachmentForProposal, safeJoin, markPaid,
+} = require('../lib/store');
 
-// Every handler here is mounted behind requireClient, so req.clientId is the
-// authenticated client and all queries are scoped to it — a client can only
-// ever see and act on their own data.
+function wrap(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
 
-// Profile + a small billing/account summary for the dashboard header.
-router.get('/me', (req, res) => {
-  const db = getDb();
-  const client = db.prepare(
-    'SELECT id, name, email, phone, company, stage, created_at FROM clients WHERE id = ?'
-  ).get(req.clientId);
-  if (!client) return res.status(404).json({ error: 'Client not found' });
+function originOf(req) {
+  const configured = process.env.PUBLIC_BASE_URL;
+  if (configured) return configured.replace(/\/$/, '');
+  return `${req.protocol}://${req.get('host')}`;
+}
 
-  const summary = db.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount_cents END), 0) as total_paid_cents,
-      COALESCE(SUM(CASE WHEN status = 'open' THEN amount_cents END), 0) as total_outstanding_cents,
-      COUNT(CASE WHEN status = 'open' THEN 1 END) as open_invoice_count
-    FROM invoices WHERE client_id = ?
-  `).get(req.clientId);
+function sendPdf(res, bytes, filename) {
+  const safe = String(filename).replace(/[^A-Za-z0-9._-]+/g, '_');
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${safe}"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(Buffer.from(bytes));
+}
 
-  client.services = db.prepare(`
-    SELECT cs.status, s.name as service_name, s.description, s.price_cents, s.billing_interval
-    FROM client_services cs JOIN services s ON s.id = cs.service_id
-    WHERE cs.client_id = ? ORDER BY cs.started_at DESC
-  `).all(req.clientId);
+const PORTAL_NOTICES = {
+  signed: 'Signed. A copy is ready to download, and Prometheus has been notified.',
+  already: 'This proposal was already signed.',
+  paid: 'Payment received. Thank you.',
+  cancelled: 'Payment cancelled. The invoice is still open.',
+  processing: 'Payment submitted. Bank transfers can take a few days to clear.',
+};
 
-  client.projects = db.prepare(
-    'SELECT name, description, status, due_date FROM projects WHERE client_id = ? ORDER BY created_at DESC'
-  ).all(req.clientId);
+function createPortalRouter() {
+  const router = express.Router();
+  const signLimiter = limiter(20, 15 * 60 * 1000);
+  const payLimiter = limiter(15, 15 * 60 * 1000);
+  router.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
-  res.json({ ...client, ...summary });
-});
+  router.get('/:token/proposal.pdf', wrap(async (req, res) => {
+    const found = openProposal(req);
+    if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
+    const bytes = await buildProposalPdf(found.proposal);
+    sendPdf(res, bytes, 'Prometheus-Proposal.pdf');
+  }));
 
-// The client's own invoices.
-router.get('/invoices', (req, res) => {
-  res.json(getDb().prepare(
-    'SELECT * FROM invoices WHERE client_id = ? ORDER BY created_at DESC'
-  ).all(req.clientId));
-});
+  router.get('/:token/source.pdf', (req, res) => {
+    const found = openProposal(req);
+    if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
+    if (!found.proposal.source_pdf_path) return res.status(404).type('html').send(renderMissing(404));
+    const full = safeJoin(req.app.locals.dataDir, found.proposal.source_pdf_path);
+    if (!full || !fs.existsSync(full)) return res.status(404).type('html').send(renderMissing(404));
+    sendPdf(res, fs.readFileSync(full), found.proposal.source_pdf_name || 'proposal.pdf');
+  });
 
-// The client's own quotes.
-router.get('/quotes', (req, res) => {
-  res.json(getDb().prepare(
-    'SELECT * FROM quotes WHERE client_id = ? ORDER BY created_at DESC'
-  ).all(req.clientId));
-});
+  router.get('/:token/signed.pdf', wrap(async (req, res) => {
+    const found = openProposal(req);
+    if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
+    if (!found.proposal.signature) return res.status(404).type('html').send(renderMissing(404));
+    sendPdf(res, await signedBytes(req, found.proposal), 'Prometheus-Signed-Proposal.pdf');
+  }));
 
-// Saved payment methods (no secrets exposed).
-router.get('/payment-methods', (req, res) => {
-  res.json(getDb().prepare(
-    'SELECT id, type, last4, brand, is_default FROM payment_methods WHERE client_id = ? ORDER BY is_default DESC'
-  ).all(req.clientId));
-});
+  router.get('/:token/invoices/:invoiceId/pdf', wrap(async (req, res) => {
+    const found = openProposal(req);
+    if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
+    const invoice = found.proposal.invoices.find((item) => item.id === Number(req.params.invoiceId));
+    if (!invoice || invoice.status === 'draft') return res.status(404).type('html').send(renderMissing(404));
+    const bytes = await buildInvoicePdf(found.proposal, invoice);
+    sendPdf(res, bytes, `${invoice.number}.pdf`);
+  }));
 
-// Get a Stripe-hosted link the client can use to pay an invoice in-browser.
-router.get('/invoices/:id/pay-link', async (req, res, next) => {
-  const db = getDb();
-  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ? AND client_id = ?')
-    .get(req.params.id, req.clientId);
-  if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
-  if (invoice.status === 'paid') return res.status(400).json({ error: 'Invoice is already paid' });
-  if (!invoice.stripe_invoice_id) {
-    return res.status(400).json({ error: 'This invoice is not yet ready for online payment. Please contact us.' });
-  }
-  try {
-    const stripeInv = await stripe.retrieveInvoice(invoice.stripe_invoice_id);
-    if (!stripeInv.hosted_invoice_url) {
-      return res.status(400).json({ error: 'Payment page is not available for this invoice yet.' });
+  router.post('/:token/invoices/:invoiceId/pay', payLimiter, wrap(async (req, res) => {
+    const found = openProposal(req);
+    if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
+    if (!paymentsEnabled()) throw new HttpError(501, 'Online payment is not set up. Prometheus can take payment directly.');
+    const invoice = found.proposal.invoices.find((item) => item.id === Number(req.params.invoiceId));
+    if (!invoice || invoice.status !== 'open') return res.status(404).type('html').send(renderMissing(404));
+    const origin = originOf(req);
+    const session = await createCheckoutSession({
+      invoice,
+      email: found.proposal.signature ? found.proposal.signature.signer_email : found.proposal.client_email,
+      successUrl: `${origin}/portal/${found.proposal.token}?paid=1&session_id={CHECKOUT_SESSION_ID}`,
+      cancelUrl: `${origin}/portal/${found.proposal.token}?paid=0`,
+    });
+    req.app.locals.db.prepare('UPDATE invoices SET stripe_session_id = ?, updated_at = ? WHERE id = ?')
+      .run(session.id, new Date().toISOString(), invoice.id);
+    res.redirect(303, session.url);
+  }));
+
+  router.get('/:token/attachments/:attachmentId', (req, res) => {
+    const found = openProposal(req);
+    if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
+    const file = attachmentForProposal(req.app.locals.db, found.proposal.id, Number(req.params.attachmentId));
+    if (!file) return res.status(404).type('html').send(renderMissing(404));
+    const full = safeJoin(req.app.locals.dataDir, file.stored_name);
+    const safe = String(file.original_name).replace(/[^A-Za-z0-9._-]+/g, '_') || 'download';
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${safe}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    fs.createReadStream(full).pipe(res);
+  });
+
+  router.post('/:token/sign', signLimiter, wrap(async (req, res) => {
+    const found = openProposal(req);
+    if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
+    const proposal = found.proposal;
+    if (proposal.status === 'signed') return res.redirect(`/portal/${proposal.token}?notice=already`);
+    const parsed = parseSigner(req.body);
+    if (parsed.errors.length || proposal.status === 'void' || proposal.status === 'draft') {
+      const errors = parsed.errors.length ? parsed.errors : ['This proposal is not ready to sign yet.'];
+      return res.status(400).type('html').send(renderPortal(proposal, {
+        errors,
+        signer: parsed.signer,
+        paymentsEnabled: paymentsEnabled(),
+        notice: '',
+      }));
     }
-    res.json({ url: stripeInv.hosted_invoice_url });
-  } catch (err) {
-    next(err);
-  }
-});
+    signProposal(req.app.locals.db, proposal, {
+      ...parsed.signer,
+      ip: req.ip,
+      userAgent: req.get('user-agent') || '',
+    });
+    const locked = loadProposal(req.app.locals.db, proposal.id);
+    try {
+      const bytes = await buildSignedPdf(locked, locked.signature, req.app.locals.dataDir);
+      storeSignedPdf(req.app.locals.db, req.app.locals.dataDir, locked.id, bytes);
+    } catch (err) {
+      console.error('Signed PDF failed:', err.message);
+    }
+    const to = notifyAddress();
+    const link = `${originOf(req)}/portal/${locked.token}`;
+    sendMail({
+      to,
+      subject: `Proposal signed: ${locked.prepared_for || locked.client_name}`,
+      text: [
+        `${locked.signature.signer_name} (${locked.signature.signer_title}, ${locked.signature.signer_company}) signed the proposal.`,
+        `Email: ${locked.signature.signer_email}`,
+        `When: ${locked.signature.signed_at} UTC`,
+        `IP: ${locked.signature.ip}`,
+        `SHA-256: ${locked.signature.content_hash}`,
+        `Open: ${link}`,
+        '',
+        'The signed version is locked. You can start the work.',
+      ].join('\n'),
+    }).catch((err) => console.error('Sign notification failed:', err.message));
+    res.redirect(`/portal/${locked.token}?notice=signed#confirmation`);
+  }));
 
-// Pay an invoice immediately using the client's default saved payment method.
-router.post('/invoices/:id/pay', async (req, res, next) => {
-  const db = getDb();
-  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ? AND client_id = ?')
-    .get(req.params.id, req.clientId);
-  if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
-  if (invoice.status === 'paid') return res.status(400).json({ error: 'Invoice is already paid' });
-  if (!invoice.stripe_invoice_id) {
-    return res.status(400).json({ error: 'This invoice cannot be paid online yet. Please contact us.' });
-  }
+  router.get('/:token', wrap(async (req, res) => {
+    const found = openProposal(req);
+    if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
+    let proposal = found.proposal;
+    const purpose = `${req.get('purpose') || ''} ${req.get('sec-purpose') || ''}`.toLowerCase();
+    const prefetch = purpose.includes('prefetch');
+    if (!req.admin && !prefetch) {
+      const view = recordView(req.app.locals.db, proposal, {
+        ip: req.ip,
+        userAgent: req.get('user-agent') || '',
+      });
+      if (view.first && view.statusBefore !== 'draft' && firstViewEmailsEnabled()) {
+        const link = `${originOf(req)}/portal/${proposal.token}`;
+        sendMail({
+          to: notifyAddress(),
+          subject: `Proposal opened: ${proposal.prepared_for || proposal.client_name}`,
+          text: [
+            `${proposal.prepared_for || proposal.client_name} opened the proposal for the first time.`,
+            `When: ${new Date().toISOString()}`,
+            `IP: ${req.ip || ''}`,
+            `Open: ${link}`,
+          ].join('\n'),
+        }).catch((err) => console.error('View notification failed:', err.message));
+      }
+      proposal = loadProposal(req.app.locals.db, proposal.id);
+    }
+    let notice = PORTAL_NOTICES[req.query.notice] || '';
+    if (req.query.paid === '0') notice = PORTAL_NOTICES.cancelled;
+    if (req.query.session_id && paymentsEnabled()) {
+      try {
+        const session = await retrieveSession(String(req.query.session_id));
+        const invoiceId = Number(session && session.metadata && session.metadata.invoice_id);
+        const owns = proposal.invoices.some((invoice) => invoice.id === invoiceId);
+        if (owns && session.payment_status === 'paid') {
+          markPaid(req.app.locals.db, invoiceId, 'stripe');
+          proposal = loadProposal(req.app.locals.db, proposal.id);
+          notice = PORTAL_NOTICES.paid;
+        } else if (req.query.paid === '1') {
+          notice = PORTAL_NOTICES.processing;
+        }
+      } catch (err) {
+        console.error('Stripe return check failed:', err.message);
+      }
+    }
+    res.type('html').send(renderPortal(proposal, {
+      notice,
+      errors: [],
+      paymentsEnabled: paymentsEnabled(),
+    }));
+  }));
 
-  try {
-    const paid = await stripe.payInvoice(invoice.stripe_invoice_id);
-    const paidAt = paid.status === 'paid' ? new Date().toISOString() : null;
-    db.prepare('UPDATE invoices SET status = ?, paid_at = ? WHERE id = ?')
-      .run(paid.status, paidAt, invoice.id);
-    res.json(db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoice.id));
-  } catch (err) {
-    next(err);
-  }
-});
+  return router;
+}
 
-// Collect a new card/bank account for the client (returns a SetupIntent secret).
-router.post('/setup-intent', async (req, res, next) => {
-  const client = getDb().prepare('SELECT * FROM clients WHERE id = ?').get(req.clientId);
-  if (!client) return res.status(404).json({ error: 'Client not found' });
-  if (!client.stripe_customer_id) {
-    return res.status(400).json({ error: 'Billing is not set up for your account yet. Please contact us.' });
-  }
-  try {
-    const intent = await stripe.createSetupIntent(client.stripe_customer_id);
-    res.json({ clientSecret: intent.client_secret });
-  } catch (err) {
-    next(err);
-  }
-});
+function openProposal(req) {
+  return findByToken(req.app.locals.db, req.params.token);
+}
 
-// Client accepts a quote.
-router.post('/quotes/:id/accept', (req, res) => {
-  const db = getDb();
-  const quote = db.prepare('SELECT * FROM quotes WHERE id = ? AND client_id = ?')
-    .get(req.params.id, req.clientId);
-  if (!quote) return res.status(404).json({ error: 'Quote not found' });
-  if (!['draft', 'sent'].includes(quote.status)) {
-    return res.status(400).json({ error: `Quote cannot be accepted from status "${quote.status}"` });
+async function signedBytes(req, proposal) {
+  if (proposal.signed_pdf_path) {
+    const full = safeJoin(req.app.locals.dataDir, proposal.signed_pdf_path);
+    if (full && fs.existsSync(full)) return fs.readFileSync(full);
   }
-  const now = new Date().toISOString();
-  db.prepare("UPDATE quotes SET status = 'accepted', accepted_at = ?, updated_at = ? WHERE id = ?")
-    .run(now, now, quote.id);
-  res.json(db.prepare('SELECT * FROM quotes WHERE id = ?').get(quote.id));
-});
+  const bytes = await buildSignedPdf(proposal, proposal.signature, req.app.locals.dataDir);
+  storeSignedPdf(req.app.locals.db, req.app.locals.dataDir, proposal.id, bytes);
+  return bytes;
+}
 
-// Client declines a quote.
-router.post('/quotes/:id/decline', (req, res) => {
-  const db = getDb();
-  const quote = db.prepare('SELECT * FROM quotes WHERE id = ? AND client_id = ?')
-    .get(req.params.id, req.clientId);
-  if (!quote) return res.status(404).json({ error: 'Quote not found' });
-  if (!['draft', 'sent'].includes(quote.status)) {
-    return res.status(400).json({ error: `Quote cannot be declined from status "${quote.status}"` });
-  }
-  db.prepare("UPDATE quotes SET status = 'declined', updated_at = ? WHERE id = ?")
-    .run(new Date().toISOString(), quote.id);
-  res.json(db.prepare('SELECT * FROM quotes WHERE id = ?').get(quote.id));
-});
-
-module.exports = router;
+module.exports = { createPortalRouter };

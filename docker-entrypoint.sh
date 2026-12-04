@@ -1,36 +1,34 @@
 #!/bin/sh
-# Starts the Node backend (on the loopback interface) and nginx (public) inside
-# one container. nginx serves the marketing site and proxies the portal/API to
-# the backend at 127.0.0.1:${BACKEND_PORT}.
+# Starts the Node portal on loopback and nginx on $PORT. nginx serves the
+# marketing site and proxies /admin, /portal, and /webhooks to Node.
 set -e
 
 : "${PORT:=8080}"
 : "${BACKEND_PORT:=3001}"
 : "${BACKEND_ORIGIN:=http://127.0.0.1:3001}"
 : "${NGINX_RESOLVER:=127.0.0.11}"
-: "${DB_PATH:=/data/prometheus.db}"
-: "${JWT_SECRET:=please-change-this-in-production}"
-export PORT BACKEND_ORIGIN NGINX_RESOLVER DB_PATH JWT_SECRET
+: "${DATA_DIR:=/data}"
+: "${DB_PATH:=/data/portal.db}"
+export PORT BACKEND_ORIGIN NGINX_RESOLVER DATA_DIR DB_PATH
 
-# Render the nginx server config from the template (only our env vars).
+# A previously baked-in JWT default must not become the session secret.
+if [ -z "$SESSION_SECRET" ] && [ -n "$JWT_SECRET" ] && [ "$JWT_SECRET" != "please-change-this-in-production" ]; then
+  export SESSION_SECRET="$JWT_SECRET"
+fi
+
 mkdir -p /etc/nginx/conf.d
 envsubst '${PORT} ${BACKEND_ORIGIN} ${NGINX_RESOLVER}' \
   < /etc/nginx/templates/default.conf.template > /etc/nginx/conf.d/default.conf
-# Drop Debian's packaged default site so it can't clash with ours.
 rm -f /etc/nginx/sites-enabled/default
 
-# Start the backend: run migrations (creates tables, seeds the default admin),
-# then launch the server on the loopback interface.
-mkdir -p "$(dirname "$DB_PATH")"
+mkdir -p "$DATA_DIR" "$(dirname "$DB_PATH")"
 cd /usr/src/app/backend
 PORT="$BACKEND_PORT" node db/migrate.js
 PORT="$BACKEND_PORT" node server.js &
 backend_pid=$!
 
-# If the backend exits, bring the container down too.
 trap 'kill "$backend_pid" 2>/dev/null' TERM INT
 
-# Wait for the backend to accept connections before starting nginx.
 echo "Waiting for backend on :${BACKEND_PORT}..."
 i=0
 while [ "$i" -lt 30 ]; do
