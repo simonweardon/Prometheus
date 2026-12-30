@@ -2,7 +2,7 @@ const fs = require('fs');
 const express = require('express');
 const { HttpError } = require('../lib/httpError');
 const { parseSigner } = require('../lib/formParse');
-const { buildProposalPdf, buildSignedPdf, buildInvoicePdf } = require('../lib/pdf');
+const { buildProposalPdf, addSigningPage, buildSignedPdf, buildInvoicePdf } = require('../lib/pdf');
 const { paymentsEnabled, createCheckoutSession, retrieveSession } = require('../lib/payments');
 const { sendMail, notifyAddress, firstViewEmailsEnabled } = require('../lib/mailer');
 const { limiter } = require('../middleware/auth');
@@ -30,6 +30,12 @@ function sendPdf(res, bytes, filename) {
   res.send(Buffer.from(bytes));
 }
 
+// Null unless the proposal can be signed, so other PDFs carry no signing button.
+function signUrlFor(req, proposal) {
+  if (proposal.status !== 'sent' && proposal.status !== 'viewed') return null;
+  return `${originOf(req)}/portal/${proposal.token}#sign`;
+}
+
 const PORTAL_NOTICES = {
   signed: 'Signed. A copy is ready to download, and Prometheus has been notified.',
   already: 'This proposal was already signed.',
@@ -50,18 +56,27 @@ function createPortalRouter() {
   router.get('/:token/proposal.pdf', wrap(async (req, res) => {
     const found = openProposal(req);
     if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
-    const bytes = await buildProposalPdf(found.proposal);
+    const bytes = await buildProposalPdf(found.proposal, signUrlFor(req, found.proposal));
     sendPdf(res, bytes, 'Prometheus-Proposal.pdf');
   }));
 
-  router.get('/:token/source.pdf', (req, res) => {
+  router.get('/:token/source.pdf', wrap(async (req, res) => {
     const found = openProposal(req);
     if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
     if (!found.proposal.source_pdf_path) return res.status(404).type('html').send(renderMissing(404));
     const full = safeJoin(req.app.locals.dataDir, found.proposal.source_pdf_path);
     if (!full || !fs.existsSync(full)) return res.status(404).type('html').send(renderMissing(404));
-    sendPdf(res, fs.readFileSync(full), found.proposal.source_pdf_name || 'proposal.pdf');
-  });
+    let bytes = fs.readFileSync(full);
+    const signUrl = signUrlFor(req, found.proposal);
+    if (signUrl) {
+      try {
+        bytes = await addSigningPage(bytes, signUrl);
+      } catch (err) {
+        console.error('Signing page skipped:', err.message);
+      }
+    }
+    sendPdf(res, bytes, found.proposal.source_pdf_name || 'proposal.pdf');
+  }));
 
   router.get('/:token/signed.pdf', wrap(async (req, res) => {
     const found = openProposal(req);

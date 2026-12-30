@@ -1,5 +1,5 @@
 const fs = require('fs');
-const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
+const { PDFDocument, PDFString, StandardFonts, rgb } = require('pdf-lib');
 const { formatMoney, lineAmountCents } = require('./money');
 const { safeJoin } = require('./store');
 
@@ -97,15 +97,35 @@ function writer(doc, font, bold) {
   function gap(n = 10) {
     y -= n;
   }
-  return { text, rule, gap, get pages() { return pages; } };
+  function signButton(url) {
+    const label = 'Click to review and sign';
+    const height = 32;
+    const buttonWidth = bold.widthOfTextAtSize(label, 13) + 40;
+    ensure(height + 44);
+    const bottom = y - height + 8;
+    page.drawRectangle({ x: margin, y: bottom, width: buttonWidth, height, color: EMBER });
+    page.drawText(label, { x: margin + 20, y: bottom + 11, size: 13, font: bold, color: rgb(1, 1, 1) });
+    page.node.addAnnot(doc.context.register(doc.context.obj({
+      Type: 'Annot',
+      Subtype: 'Link',
+      Rect: [margin, bottom, margin + buttonWidth, bottom + height],
+      Border: [0, 0, 0],
+      A: { Type: 'Action', S: 'URI', URI: PDFString.of(url) },
+    })));
+    y = bottom - 14;
+    text(`Or open: ${url}`, { size: 8, color: MUTED });
+    gap(8);
+  }
+  return { text, rule, gap, signButton, get pages() { return pages; } };
 }
 
-function drawProposalBody(doc, proposal, font, bold) {
+function drawProposalBody(doc, proposal, font, bold, signUrl) {
   const pen = writer(doc, font, bold);
-  pen.text('PROMETHEUS SOLUTIONS INC.', { bold: true, size: 11, color: EMBER, gap: 2 });
+  pen.text('PROMETHEUS SOLUTIONS INC.', { bold: true, size: 11, color: EMBER, gap: 10 });
   pen.text(proposal.subtitle ? `${proposal.title}  ·  ${proposal.subtitle}` : proposal.title, { bold: true, size: 18, gap: 4 });
   pen.text(`Prepared for ${proposal.prepared_for || proposal.client_company || proposal.client_name}`, { size: 12 });
   pen.rule();
+  if (signUrl) pen.signButton(signUrl);
   if (proposal.problem_summary) {
     pen.text(proposal.problem_summary, { size: 11, gap: 4 });
     pen.gap(8);
@@ -163,6 +183,12 @@ function drawProposalBody(doc, proposal, font, bold) {
     pen.text('Changes during the build', { bold: true, size: 12, gap: 2 });
     pen.text(proposal.changes_note, { size: 11 });
   }
+  if (signUrl) {
+    pen.gap(10);
+    pen.text('Ready to accept?', { bold: true, size: 14, color: EMBER });
+    pen.gap(4);
+    pen.signButton(signUrl);
+  }
   return pen.pages;
 }
 
@@ -214,11 +240,26 @@ async function loadFonts(doc) {
   return { font, bold };
 }
 
-async function buildProposalPdf(proposal) {
+async function buildProposalPdf(proposal, signUrl) {
   const doc = await PDFDocument.create();
   const { font, bold } = await loadFonts(doc);
-  const pages = drawProposalBody(doc, proposal, font, bold);
+  const pages = drawProposalBody(doc, proposal, font, bold, signUrl);
   stampPages(pages);
+  return Buffer.from(await doc.save());
+}
+
+// Adds a signing page to a copy of an uploaded PDF. The stored file, which the
+// signature hash covers, is not changed.
+async function addSigningPage(sourceBytes, signUrl) {
+  const doc = await PDFDocument.load(sourceBytes);
+  const { font, bold } = await loadFonts(doc);
+  const pen = writer(doc, font, bold);
+  pen.text('PROMETHEUS SOLUTIONS INC.', { bold: true, size: 11, color: EMBER, gap: 2 });
+  pen.text('Ready to accept?', { bold: true, size: 20 });
+  pen.rule();
+  pen.text('Open the secure signing page to review this proposal and sign it. Both sides get a signed copy.', { size: 11 });
+  pen.gap(10);
+  pen.signButton(signUrl);
   return Buffer.from(await doc.save());
 }
 
@@ -275,4 +316,4 @@ async function buildInvoicePdf(proposal, invoice) {
   return Buffer.from(await doc.save());
 }
 
-module.exports = { buildProposalPdf, buildSignedPdf, buildInvoicePdf };
+module.exports = { buildProposalPdf, addSigningPage, buildSignedPdf, buildInvoicePdf };

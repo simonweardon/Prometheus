@@ -161,3 +161,20 @@ CREATE INDEX IF NOT EXISTS idx_invoices_proposal ON invoices(proposal_id);
 CREATE INDEX IF NOT EXISTS idx_invoice_lines_invoice ON invoice_lines(invoice_id);
 CREATE INDEX IF NOT EXISTS idx_work_proposal ON work_entries(proposal_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON admin_sessions(expires_at);
+
+-- Client logins are keyed by email because each proposal has its own client row.
+CREATE TABLE IF NOT EXISTS client_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT UNIQUE NOT NULL COLLATE NOCASE,
+  password_hash TEXT,
+  setup_hash TEXT UNIQUE,
+  setup_expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS client_sessions (
+  id TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES client_accounts(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
