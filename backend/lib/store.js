@@ -31,7 +31,7 @@ function safeJoin(dataDir, rel) {
 function loadProposal(db, id) {
   const proposal = db.prepare(`
     SELECT p.*, c.name AS client_name, c.email AS client_email,
-           c.company AS client_company, c.phone AS client_phone
+           c.company AS client_company, c.phone AS client_phone, c.address AS client_address
     FROM proposals p
     JOIN clients c ON c.id = p.client_id
     WHERE p.id = ?
@@ -176,6 +176,21 @@ function writeProposalColumns(fields) {
   };
 }
 
+// One client per email. A match keeps its details; only blanks are filled in.
+function clientForProposal(db, client, now) {
+  const found = db.prepare('SELECT id FROM clients WHERE LOWER(TRIM(email)) = ?').get(client.email.trim().toLowerCase());
+  if (found) {
+    db.prepare(`
+      UPDATE clients SET company = CASE company WHEN '' THEN ? ELSE company END,
+        phone = CASE phone WHEN '' THEN ? ELSE phone END, updated_at = ? WHERE id = ?
+    `).run(client.company, client.phone, now, found.id);
+    return found.id;
+  }
+  return db.prepare(`
+    INSERT INTO clients (name, email, company, phone, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+  `).run(client.name, client.email, client.company, client.phone, now, now).lastInsertRowid;
+}
+
 function saveProposal(db, input) {
   const now = nowIso();
   const substance = hasSubstance({
@@ -186,12 +201,9 @@ function saveProposal(db, input) {
   });
   const tx = db.transaction(() => {
     if (!input.id) {
-      const client = db.prepare(`
-        INSERT INTO clients (name, email, company, phone, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(input.client.name, input.client.email, input.client.company, input.client.phone, now, now);
+      const clientId = input.clientId || clientForProposal(db, input.client, now);
       const token = mintToken(db);
-      const status = nextStatus(null, substance);
+      const status = nextStatus(null, substance && !input.draft);
       const cols = writeProposalColumns(input.fields);
       const info = db.prepare(`
         INSERT INTO proposals (
@@ -200,7 +212,7 @@ function saveProposal(db, input) {
           addon_note, terms_json, changes_note, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        client.lastInsertRowid, token, status,
+        clientId, token, status,
         cols.title, cols.subtitle, cols.prepared_for, cols.problem_summary, cols.needs_intro,
         cols.build_label, cols.build_fee_cents, cols.build_detail, cols.monthly_label, cols.monthly_cents,
         cols.monthly_detail, cols.addon_note, cols.terms_json, cols.changes_note, now, now
@@ -217,10 +229,8 @@ function saveProposal(db, input) {
       throw new HttpError(409, 'This proposal is signed and locked.');
     }
     if (existing.status === 'void') throw new HttpError(400, 'This proposal was withdrawn.');
-    db.prepare(`
-      UPDATE clients SET name = ?, email = ?, company = ?, phone = ?, updated_at = ? WHERE id = ?
-    `).run(input.client.name, input.client.email, input.client.company, input.client.phone, now, existing.client_id);
-    const status = nextStatus(existing.status, substance || Boolean(existing.source_pdf_sha256));
+    const ready = !input.draft && (substance || Boolean(existing.source_pdf_sha256));
+    const status = nextStatus(existing.status, ready);
     const cols = writeProposalColumns(input.fields);
     db.prepare(`
       UPDATE proposals SET
@@ -240,7 +250,7 @@ function saveProposal(db, input) {
   return Number(tx.immediate());
 }
 
-function setPdf(db, dataDir, proposalId, file) {
+function setPdf(db, dataDir, proposalId, file, keepDraft = false) {
   const proposal = db.prepare(
     'SELECT id, locked_at, source_pdf_path FROM proposals WHERE id = ?'
   ).get(proposalId);
@@ -258,9 +268,9 @@ function setPdf(db, dataDir, proposalId, file) {
   db.prepare(`
     UPDATE proposals
     SET source_pdf_path = ?, source_pdf_sha256 = ?, source_pdf_name = ?, updated_at = ?,
-        status = CASE WHEN status = 'draft' THEN 'sent' ELSE status END
+        status = CASE WHEN status = 'draft' AND ? = 0 THEN 'sent' ELSE status END
     WHERE id = ?
-  `).run(rel, sha, display, nowIso(), proposalId);
+  `).run(rel, sha, display, nowIso(), keepDraft ? 1 : 0, proposalId);
   if (proposal.source_pdf_path) {
     const old = safeJoin(dataDir, proposal.source_pdf_path);
     if (old && old !== safeJoin(dataDir, rel) && fs.existsSync(old)) fs.unlinkSync(old);
@@ -341,6 +351,10 @@ function signProposal(db, proposal, signature) {
       SET status = 'signed', content_hash = ?, content_snapshot = ?, locked_at = ?, updated_at = ?
       WHERE id = ?
     `).run(hash, snapshot, signedAt, signedAt, proposal.id);
+    db.prepare(`
+      UPDATE clients SET status = 'active'
+      WHERE status = 'lead' AND id = (SELECT client_id FROM proposals WHERE id = ?)
+    `).run(proposal.id);
   });
   tx.immediate();
   return { hash, signedAt };
@@ -501,10 +515,10 @@ function createInvoice(db, proposalId, invoice) {
     const number = nextInvoiceNumber(db);
     const info = db.prepare(`
       INSERT INTO invoices (
-        proposal_id, stage_id, number, status, due_date, notes, amount_cents, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        proposal_id, stage_id, billing_month, number, status, due_date, notes, amount_cents, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      proposalId, invoice.stage_id, number, invoice.status, invoice.due_date,
+      proposalId, invoice.stage_id, invoice.billing_month || null, number, invoice.status, invoice.due_date,
       invoice.notes || '', amount, now, now
     );
     const invoiceId = Number(info.lastInsertRowid);

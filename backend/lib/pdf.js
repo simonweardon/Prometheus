@@ -292,6 +292,7 @@ async function buildInvoicePdf(proposal, invoice) {
   pen.text(invoice.number, { bold: true, size: 14 });
   pen.rule();
   pen.text(`Bill to: ${proposal.client_name}${proposal.client_company ? `, ${proposal.client_company}` : ''}`, { size: 12 });
+  if (proposal.client_address) pen.text(proposal.client_address, { size: 11 });
   pen.text(proposal.client_email, { size: 11 });
   pen.text(`Proposal: ${proposal.title}`, { size: 11 });
   pen.text(`Due: ${invoice.due_date}`, { size: 11 });

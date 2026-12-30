@@ -11,7 +11,9 @@ const {
   setStageStatus, addWorkEntry, deleteWorkEntry, attachmentForProposal,
   createInvoice, markPaid, voidInvoice, safeJoin, ATTACHMENT_EXT,
 } = require('../lib/store');
-const { issueSetupToken } = require('../lib/clientAccounts');
+const { getClient, duplicateProposal } = require('../lib/clients');
+const { originOf, proposalBytes, sourceBytes, signedBytes } = require('../lib/proposalFiles');
+const { createAdminClientsRouter } = require('./adminClients');
 const {
   ensureCsrfSession, requireAdmin, requireCsrf, rotateSession, clearSession,
   limiter, sessionSecret, configPage,
@@ -22,6 +24,8 @@ const fs = require('fs');
 
 const NOTICES = {
   saved: 'Proposal saved. Copy the client link and send it.',
+  draft: 'Draft saved. The client can’t sign it, and it isn’t listed in their login, until you make it ready.',
+  duplicated: 'Copied into a new draft. Edit it, then make it ready.',
   revoked: 'Link revoked. That address no longer opens.',
   restored: 'Link restored.',
   rotated: 'New link issued. The previous one no longer works.',
@@ -38,12 +42,6 @@ const NOTICES = {
 
 function wrap(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-}
-
-function originOf(req) {
-  const configured = process.env.PUBLIC_BASE_URL;
-  if (configured) return configured.replace(/\/$/, '');
-  return `${req.protocol}://${req.get('host')}`;
 }
 
 function noticeOf(query) {
@@ -91,6 +89,14 @@ function modelFromParsed(parsed) {
 
 function invoicePrefill(proposal, query) {
   const base = { due_date: plusDays(14), quantity: '1', description: '', amount: '', stage_id: '' };
+  if (proposal && /^\d{4}-(0[1-9]|1[0-2])$/.test(query.month || '')) {
+    return {
+      ...base,
+      billing_month: query.month,
+      description: `${proposal.monthly_label}, ${query.month}`,
+      amount: centsToInput(proposal.monthly_cents),
+    };
+  }
   if (!proposal || !query.stage) return base;
   const stage = proposal.stages.find((item) => String(item.id) === String(query.stage));
   if (!stage) return base;
@@ -102,10 +108,19 @@ function invoicePrefill(proposal, query) {
   };
 }
 
-function sendPdf(res, bytes, filename) {
+// Actions taken on a client profile return there; others return to the proposal.
+function backTo(req, proposalId, notice, hash) {
+  const row = req.app.locals.db.prepare('SELECT client_id FROM proposals WHERE id = ?').get(proposalId);
+  if (!row) return '/admin';
+  if (req.body.from !== 'client') return `/admin/proposals/${proposalId}?notice=${notice}#${hash}`;
+  const section = { 'stages-admin': 'progress', invoice: 'billing' }[hash] || hash;
+  return `/admin/clients/${row.client_id}?notice=${notice}#${section}`;
+}
+
+function sendPdf(res, bytes, filename, disposition = 'inline') {
   const safe = String(filename).replace(/[^A-Za-z0-9._-]+/g, '_');
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `inline; filename="${safe}"`);
+  res.setHeader('Content-Disposition', `${disposition}; filename="${safe}"`);
   res.setHeader('Cache-Control', 'no-store');
   res.send(Buffer.from(bytes));
 }
@@ -162,6 +177,7 @@ function createAdminRouter() {
   });
 
   router.use(requireAdmin);
+  router.use('/clients', createAdminClientsRouter({ uploadAttachment }));
 
   router.post('/logout', requireCsrf, (req, res) => {
     clearSession(req, res);
@@ -179,9 +195,16 @@ function createAdminRouter() {
   });
 
   router.get('/proposals/new', (req, res) => {
+    const client = getClient(req.app.locals.db, Number(req.query.client) || 0);
+    const model = blankModel();
+    if (client) {
+      applyClient(model, client);
+      model.prepared_for = client.company || client.name;
+    }
     res.type('html').send(renderProposal({
       csrf: req.session.csrf_token,
-      model: blankModel(),
+      model,
+      client,
       errors: [],
       proposal: null,
       origin: originOf(req),
@@ -226,21 +249,9 @@ function createAdminRouter() {
     res.redirect(`/admin/proposals/${req.params.id}?notice=rotated`);
   });
 
-  router.post('/proposals/:id/client-login', requireCsrf, (req, res) => {
-    const db = req.app.locals.db;
-    const proposal = loadProposal(db, Number(req.params.id));
-    if (!proposal) throw new HttpError(404, 'Proposal not found.');
-    const setupToken = issueSetupToken(db, proposal.client_email);
-    res.type('html').send(renderProposal({
-      csrf: req.session.csrf_token,
-      model: modelFromProposal(proposal),
-      errors: [],
-      proposal,
-      origin: originOf(req),
-      notice: 'Client login link created. Copy it now; it is shown only once.',
-      invoicePrefill: invoicePrefill(proposal, {}),
-      setupLink: `${originOf(req)}/portal/setup/${setupToken}`,
-    }));
+  router.post('/proposals/:id/duplicate', requireCsrf, (req, res) => {
+    const id = duplicateProposal(req.app.locals.db, Number(req.params.id));
+    res.redirect(`/admin/proposals/${id}?notice=duplicated`);
   });
 
   router.post('/proposals/:id/void', requireCsrf, (req, res) => {
@@ -280,13 +291,13 @@ function createAdminRouter() {
   router.post('/work/:id/delete', requireCsrf, (req, res) => {
     const entry = req.app.locals.db.prepare('SELECT proposal_id FROM work_entries WHERE id = ?').get(Number(req.params.id));
     deleteWorkEntry(req.app.locals.db, req.app.locals.dataDir, Number(req.params.id));
-    res.redirect(entry ? `/admin/proposals/${entry.proposal_id}?notice=removed#work` : '/admin');
+    res.redirect(entry ? backTo(req, entry.proposal_id, 'removed', 'work') : '/admin');
   });
 
   router.post('/stages/:id/status', requireCsrf, (req, res) => {
     const stage = req.app.locals.db.prepare('SELECT proposal_id FROM proposal_stages WHERE id = ?').get(Number(req.params.id));
     setStageStatus(req.app.locals.db, Number(req.params.id), req.body.status);
-    res.redirect(stage ? `/admin/proposals/${stage.proposal_id}?notice=stage#stages-admin` : '/admin');
+    res.redirect(stage ? backTo(req, stage.proposal_id, 'stage', 'stages-admin') : '/admin');
   });
 
   router.post('/proposals/:id/invoices', requireCsrf, wrap(async (req, res) => {
@@ -305,6 +316,7 @@ function createAdminRouter() {
         notice: '',
         invoicePrefill: {
           stage_id: parsed.invoice.stage_id || '',
+          billing_month: parsed.invoice.billing_month || '',
           description: '',
           amount: '',
           due_date: parsed.invoice.due_date,
@@ -319,14 +331,29 @@ function createAdminRouter() {
   router.post('/invoices/:id/paid', requireCsrf, (req, res) => {
     const row = req.app.locals.db.prepare('SELECT proposal_id FROM invoices WHERE id = ?').get(Number(req.params.id));
     markPaid(req.app.locals.db, Number(req.params.id), 'manual');
-    res.redirect(row ? `/admin/proposals/${row.proposal_id}?notice=paid#invoice` : '/admin');
+    res.redirect(row ? backTo(req, row.proposal_id, 'paid', 'invoice') : '/admin');
   });
 
   router.post('/invoices/:id/void', requireCsrf, (req, res) => {
     const row = req.app.locals.db.prepare('SELECT proposal_id FROM invoices WHERE id = ?').get(Number(req.params.id));
     voidInvoice(req.app.locals.db, Number(req.params.id));
-    res.redirect(row ? `/admin/proposals/${row.proposal_id}?notice=voided#invoice` : '/admin');
+    res.redirect(row ? backTo(req, row.proposal_id, 'voided', 'invoice') : '/admin');
   });
+
+  // These work whatever the proposal's status, even with the client link off.
+  router.get('/proposals/:id/:file(proposal|source|signed).pdf', wrap(async (req, res) => {
+    const proposal = loadProposal(req.app.locals.db, Number(req.params.id));
+    if (!proposal) throw new HttpError(404, 'Proposal not found.');
+    const name = `${proposal.client_company || proposal.client_name}-${proposal.title}`;
+    if (req.params.file === 'proposal') return sendPdf(res, await proposalBytes(req, proposal), `${name}.pdf`, 'attachment');
+    if (req.params.file === 'source' && proposal.source_pdf_path) {
+      return sendPdf(res, await sourceBytes(req, proposal), proposal.source_pdf_name || `${name}.pdf`, 'attachment');
+    }
+    if (req.params.file === 'signed' && proposal.signature) {
+      return sendPdf(res, await signedBytes(req, proposal), `${name}-signed.pdf`, 'attachment');
+    }
+    throw new HttpError(404, 'File not found.');
+  }));
 
   router.get('/invoices/:id/pdf', wrap(async (req, res) => {
     const db = req.app.locals.db;
@@ -353,6 +380,13 @@ function createAdminRouter() {
   return router;
 }
 
+function applyClient(target, client) {
+  target.client_name = client.name;
+  target.client_email = client.email;
+  target.client_company = client.company;
+  target.client_phone = client.phone;
+}
+
 async function saveFromForm(req, res, id) {
   const db = req.app.locals.db;
   let existing = null;
@@ -361,6 +395,10 @@ async function saveFromForm(req, res, id) {
     if (!existing) throw new HttpError(404, 'Proposal not found.');
     if (existing.locked_at) throw new HttpError(409, 'This proposal is signed and locked.');
   }
+  // A known client's details come from their profile, never from this form.
+  const client = getClient(db, existing ? existing.client_id : Number(req.body.client_id) || 0);
+  if (client) applyClient(req.body, client);
+  const draft = req.body.intent === 'draft';
   const parsed = parseProposal(req.body);
   if (req.file && !req.file.buffer.subarray(0, 5).toString('utf8').startsWith('%PDF')) {
     parsed.errors.push('Upload a PDF file.');
@@ -369,6 +407,7 @@ async function saveFromForm(req, res, id) {
     return res.status(400).type('html').send(renderProposal({
       csrf: req.session.csrf_token,
       model: modelFromParsed(parsed),
+      client,
       errors: parsed.errors,
       proposal: existing,
       origin: originOf(req),
@@ -378,6 +417,8 @@ async function saveFromForm(req, res, id) {
   }
   const proposalId = saveProposal(db, {
     id,
+    clientId: client ? client.id : null,
+    draft,
     client: parsed.client,
     fields: parsed.fields,
     workItems: parsed.workItems,
@@ -385,8 +426,9 @@ async function saveFromForm(req, res, id) {
     needs: parsed.needs,
     existingPdfSha: existing ? existing.source_pdf_sha256 : null,
   });
-  if (req.file) setPdf(db, req.app.locals.dataDir, proposalId, req.file);
-  res.redirect(`/admin/proposals/${proposalId}?notice=saved`);
+  if (req.file) setPdf(db, req.app.locals.dataDir, proposalId, req.file, draft);
+  const status = db.prepare('SELECT status FROM proposals WHERE id = ?').get(proposalId).status;
+  res.redirect(`/admin/proposals/${proposalId}?notice=${status === 'draft' ? 'draft' : 'saved'}`);
 }
 
 module.exports = { createAdminRouter };
