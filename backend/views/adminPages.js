@@ -18,21 +18,16 @@ document.querySelectorAll('[data-add-row]').forEach(function (btn) {
     host.appendChild(copy);
   });
 });
-var copyBtn = document.querySelector('[data-copy]');
-if (copyBtn) {
+document.querySelectorAll('[data-copy]').forEach(function (copyBtn) {
   copyBtn.addEventListener('click', function () {
     var input = document.querySelector(copyBtn.getAttribute('data-copy'));
     if (!input) return;
+    function select() { input.focus(); input.select(); }
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(input.value).then(function () {
-        copyBtn.textContent = 'Copied';
-      }).catch(function () { input.focus(); input.select(); });
-    } else {
-      input.focus();
-      input.select();
-    }
+      navigator.clipboard.writeText(input.value).then(function () { copyBtn.textContent = 'Copied'; }).catch(select);
+    } else select();
   });
-}
+});
 </script>`;
 
 function field(name, label, value, attrs = '') {
@@ -106,7 +101,7 @@ function modelFromProposal(proposal) {
   return model;
 }
 
-function proposalForm(model, csrf, locked) {
+function proposalForm(model, csrf, locked, client, status) {
   if (locked) return '';
   const work = model.work_items.map((item) => `
     <div class="repeat" data-row>
@@ -140,6 +135,10 @@ function proposalForm(model, csrf, locked) {
     <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
     <section class="section">
       <h2>Client</h2>
+      ${client ? `<input type="hidden" name="client_id" value="${client.id}">
+      <p><strong>${escapeHtml(client.name)}</strong>${client.company ? ` · ${escapeHtml(client.company)}` : ''} · ${escapeHtml(client.email)}</p>
+      <p class="hint"><a href="/admin/clients/${client.id}#details">Edit these details on the client profile</a></p>` : `
+      <p class="hint">If this email already belongs to a client, the proposal is added to their profile.</p>
       <div class="grid-2">
         <div>${field('client_name', 'Name', model.client_name, 'required')}</div>
         <div>${field('client_email', 'Email', model.client_email, 'type="email" required')}</div>
@@ -147,7 +146,7 @@ function proposalForm(model, csrf, locked) {
       <div class="grid-2">
         <div>${field('client_company', 'Company', model.client_company)}</div>
         <div>${field('client_phone', 'Phone', model.client_phone)}</div>
-      </div>
+      </div>`}
     </section>
     <section class="section">
       <h2>Proposal</h2>
@@ -192,7 +191,11 @@ function proposalForm(model, csrf, locked) {
       <button class="btn ghost small" type="button" data-add-row="#term-rows">Add term</button>
       ${area('changes_note', 'Changes during the build', model.changes_note)}
     </section>
-    <button class="btn" type="submit">Save proposal</button>
+    ${!status || status === 'draft' ? `<div class="row-actions">
+      <button class="btn" type="submit" name="intent" value="ready">Save and make ready to sign</button>
+      <button class="btn ghost" type="submit" name="intent" value="draft">Save as draft</button>
+    </div>
+    <p class="hint">A draft can’t be signed and isn’t listed in the client’s login.</p>` : '<button class="btn" type="submit">Save proposal</button>'}
   </form>`;
 }
 
@@ -232,6 +235,7 @@ function renderDashboard({ proposals, stats, notice, csrf }) {
     <header class="topbar">
       ${logo('/admin')}
       <div class="top-actions">
+        <a href="/admin/clients">Clients</a>
         <a href="/admin/proposals/new">New proposal</a>
         <a href="/">Site</a>
         <form method="post" action="/admin/logout" style="display:inline"><input type="hidden" name="_csrf" value="${escapeHtml(csrf)}"><button class="ghost small" type="submit">Log out</button></form>
@@ -262,12 +266,16 @@ function renderDashboard({ proposals, stats, notice, csrf }) {
 function renderProposal(options) {
   const { csrf, model, errors, proposal, origin, notice } = options;
   const invoicePrefill = options.invoicePrefill || {};
+  const client = options.client || (proposal ? {
+    id: proposal.client_id, name: proposal.client_name, company: proposal.client_company, email: proposal.client_email,
+  } : null);
   const locked = proposal && (proposal.locked_at || proposal.status === 'signed');
   const link = proposal ? `${origin}/portal/${proposal.token}` : '';
   const sample = proposal && String(proposal.client_email).endsWith('.example');
   const header = proposal ? `
     <p class="kicker">Proposal ${sample ? '· sample data' : ''}</p>
     <h1>${escapeHtml(proposal.prepared_for || proposal.client_name)}</h1>
+    <p><a href="/admin/clients/${proposal.client_id}">Open client profile</a></p>
     <p>${pill(proposal.status)} ${proposal.revoked_at ? pill('void') : ''} ${sample ? '<span class="pill sample">Sample</span>' : ''}</p>
     <div class="card" style="padding:1rem;margin:1rem 0">
       <p class="kicker">Client link</p>
@@ -279,16 +287,13 @@ function renderProposal(options) {
         </div>
       </div>
       <p class="hint">No account or password needed. The link is the key. Opening it while you are signed in here does not count as a client view.</p>
-      ${proposal.status === 'draft' ? '<p class="hint">This is still a draft. Add the scope and save — once it has a summary, a stage, a work row, or a PDF, the client can sign.</p>' : ''}
-      ${!proposal.revoked_at ? `<p><a class="btn ghost small" href="${escapeHtml(link)}/proposal.pdf">Proposal PDF</a>
-        ${proposal.source_pdf_name ? `<a class="btn ghost small" href="${escapeHtml(link)}/source.pdf">Attached PDF</a>` : ''}</p>
-      ${proposal.status === 'sent' || proposal.status === 'viewed' ? '<p class="hint">These PDFs include a “Click to review and sign” button. Issuing a new link stops the button in copies you already sent.</p>' : ''}` : ''}
-      <p class="kicker">Client login</p>
-      ${options.setupLink ? `<div class="linkbox grid-2">
-        <input id="setup-link" readonly value="${escapeHtml(options.setupLink)}">
-        <div class="row-actions" style="align-items:end"><button class="btn ghost" type="button" data-copy="#setup-link">Copy login setup link</button></div>
-      </div>` : `<form method="post" action="/admin/proposals/${proposal.id}/client-login"><input type="hidden" name="_csrf" value="${escapeHtml(csrf)}"><button class="btn ghost small" type="submit">Create login setup link</button></form>`}
-      <p class="hint">Send it only to ${escapeHtml(proposal.client_email)}. They choose a password, then sign in at ${escapeHtml(origin)}/portal/login. The link works once, for 7 days. Create another to reset a password.</p>
+      ${proposal.status === 'draft' ? '<p class="hint">This is still a draft, so the client can’t sign it. Add a summary, a stage, a work row, or a PDF, then choose “Save and make ready to sign”.</p>' : ''}
+      <div class="row-actions">
+        <a class="btn ghost small" href="/admin/proposals/${proposal.id}/proposal.pdf">Download PDF</a>
+        ${proposal.source_pdf_path ? `<a class="btn ghost small" href="/admin/proposals/${proposal.id}/source.pdf">Uploaded PDF</a>` : ''}
+        <form method="post" action="/admin/proposals/${proposal.id}/duplicate"><input type="hidden" name="_csrf" value="${escapeHtml(csrf)}"><button class="btn ghost small" type="submit">Duplicate</button></form>
+      </div>
+      ${!proposal.revoked_at && (proposal.status === 'sent' || proposal.status === 'viewed') ? '<p class="hint">The PDF includes a “Click to review and sign” button. Issuing a new link stops the button in copies you already sent.</p>' : ''}
       <div class="stats">
         <div class="stat"><b>${proposal.view_count || 0}</b><span>Views</span></div>
         <div class="stat"><b style="font-size:1.15rem">${proposal.first_viewed_at ? escapeHtml(formatTimestamp(proposal.first_viewed_at)) : '—'}</b><span>First view</span></div>
@@ -322,7 +327,7 @@ function renderProposal(options) {
       <p>${escapeHtml(proposal.signature.signer_email)} · ${escapeHtml(formatTimestamp(proposal.signature.signed_at))}</p>
       <p class="muted">IP ${escapeHtml(proposal.signature.ip)} · ${escapeHtml(proposal.signature.user_agent)}</p>
       <p class="hash">${escapeHtml(proposal.signature.content_hash)}</p>
-      <p><a class="btn small" href="/portal/${escapeHtml(proposal.token)}/signed.pdf">Download signed PDF</a></p>
+      <p><a class="btn small" href="/admin/proposals/${proposal.id}/signed.pdf">Download signed PDF</a></p>
     </section>` : '';
 
   const activity = proposal ? `
@@ -382,6 +387,7 @@ function renderProposal(options) {
       <form method="post" action="/admin/proposals/${proposal.id}/invoices" class="card" style="padding:1rem;margin-top:1rem">
         <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
         <input type="hidden" name="stage_id" value="${escapeHtml(invoicePrefill.stage_id || '')}">
+        <input type="hidden" name="billing_month" value="${escapeHtml(invoicePrefill.billing_month || '')}">
         <h3>New invoice</h3>
         <div class="grid-2">
           <div><label>Due date</label><input type="date" name="due_date" required value="${escapeHtml(invoicePrefill.due_date || plusDays(14))}"></div>
@@ -406,7 +412,7 @@ function renderProposal(options) {
   const body = `
     <header class="topbar">
       ${logo('/admin')}
-      <div class="top-actions"><a href="/admin">All proposals</a><a href="/">Site</a></div>
+      <div class="top-actions"><a href="/admin/clients">Clients</a><a href="/admin">Proposals</a><a href="/">Site</a></div>
     </header>
     <main class="wrap">
       ${header}
@@ -414,13 +420,16 @@ function renderProposal(options) {
       ${errorList(errors)}
       ${controls}
       ${audit}
-      ${locked ? '<p class="notice">This version is locked. You can still log work, move stages, and invoice.</p>' : proposalForm(model, csrf, false)}
+      ${locked ? '<p class="notice">This version is locked. You can still log work, move stages, and invoice.</p>' : proposalForm(model, csrf, false, client, proposal && proposal.status)}
       ${activity}
     </main>`;
   return shell({ title: proposal ? `${proposal.title} — Admin` : 'New proposal — Admin', body, script: ADMIN_SCRIPT });
 }
 
 module.exports = {
+  ADMIN_SCRIPT,
+  field,
+  area,
   blankModel,
   modelFromProposal,
   renderLogin,

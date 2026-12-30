@@ -68,9 +68,17 @@ cd backend && npm test
 
 Covers the signing flow (one signature, lock, hash, signed PDF, rejected edits), token access (unknown, revoked, rotated, and no cross-proposal invoice access), view counting and the first-view email, CSRF on admin posts, and invoice totals including outstanding after paid and void.
 
+## Client profiles
+
+`/admin/clients` has one profile per client email: proposals, billing, stage progress, work log, private notes, and contact details. On startup, older rows that share an email are combined; contact details that differed are kept as a private note.
+
+**Ready to bill** lists approved stages on signed proposals that have no live invoice, plus the current month's service fee once every stage is approved. It covers the current month only, and voiding an invoice puts its item back. Clients set to Paused or Past are left out of the monthly fee.
+
+Proposals can be saved as a draft (not signable, not listed in the client's login) or made ready to sign. Signed proposals stay locked; **Duplicate** copies one into a new draft.
+
 ## Client login and signing from the PDF
 
-On a proposal, **Create login setup link** makes a one-time link (7 days) for the client's email. They set a password of 12+ characters and then sign in at `/portal/login` to see every proposal sent to that email. Create another link to reset a password. Private proposal links still work without a login.
+On a client profile, under Details, **Create login setup link** makes a one-time link (7 days) for the client's email. They set a password of 12+ characters and then sign in at `/portal/login` to see every proposal sent to that email. Create another link to reset a password. Private proposal links still work without a login.
 
 While a proposal can be signed, its PDF has a "Click to review and sign" button that opens the signing page. Downloads of an uploaded PDF get an extra page with the same button; the stored original, which the signature hash covers, is not changed.
 

@@ -22,6 +22,21 @@ function cleanBlock(value, max) {
     .slice(0, max);
 }
 
+function parseClient(body) {
+  const client = {
+    name: cleanLine(body.name, 160),
+    email: cleanLine(body.email, 180).toLowerCase(),
+    company: cleanLine(body.company, 160),
+    phone: cleanLine(body.phone, 40),
+    address: cleanBlock(body.address, 500),
+    status: ['lead', 'active', 'paused', 'past'].includes(body.status) ? body.status : 'lead',
+  };
+  const errors = [];
+  if (client.name.length < 2) errors.push('Enter the client’s name.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(client.email)) errors.push('Enter a valid client email.');
+  return { client, errors };
+}
+
 function parseProposal(body) {
   const errors = [];
   const client = {
@@ -191,6 +206,7 @@ function parseInvoice(body) {
       status,
       notes,
       stage_id: Number.isInteger(stageId) && stageId > 0 ? stageId : null,
+      billing_month: /^\d{4}-(0[1-9]|1[0-2])$/.test(body.billing_month || '') ? body.billing_month : null,
       lines,
     },
   };
@@ -214,6 +230,8 @@ function parseWork(body) {
 }
 
 module.exports = {
+  parseClient,
+  cleanBlock,
   parseProposal,
   parseSigner,
   parseInvoice,

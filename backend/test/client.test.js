@@ -41,7 +41,8 @@ describe('client login and signing links', { concurrency: 1 }, () => {
 
   async function setupPath(id) {
     const page = await admin.get(`/admin/proposals/${id}`);
-    const made = await admin.post(`/admin/proposals/${id}/client-login`).type('form').send({ _csrf: csrfFrom(page.text) });
+    const clientId = ctx.db.prepare('SELECT client_id FROM proposals WHERE id = ?').get(id).client_id;
+    const made = await admin.post(`/admin/clients/${clientId}/login-link`).type('form').send({ _csrf: csrfFrom(page.text) });
     assert.equal(made.status, 200);
     return made.text.match(/\/portal\/setup\/[A-Za-z0-9_-]{43}/)[0];
   }

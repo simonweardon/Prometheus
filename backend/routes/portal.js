@@ -2,7 +2,8 @@ const fs = require('fs');
 const express = require('express');
 const { HttpError } = require('../lib/httpError');
 const { parseSigner } = require('../lib/formParse');
-const { buildProposalPdf, addSigningPage, buildSignedPdf, buildInvoicePdf } = require('../lib/pdf');
+const { originOf, proposalBytes, sourceBytes, signedBytes } = require('../lib/proposalFiles');
+const { buildSignedPdf, buildInvoicePdf } = require('../lib/pdf');
 const { paymentsEnabled, createCheckoutSession, retrieveSession } = require('../lib/payments');
 const { sendMail, notifyAddress, firstViewEmailsEnabled } = require('../lib/mailer');
 const { limiter } = require('../middleware/auth');
@@ -16,24 +17,12 @@ function wrap(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 }
 
-function originOf(req) {
-  const configured = process.env.PUBLIC_BASE_URL;
-  if (configured) return configured.replace(/\/$/, '');
-  return `${req.protocol}://${req.get('host')}`;
-}
-
 function sendPdf(res, bytes, filename) {
   const safe = String(filename).replace(/[^A-Za-z0-9._-]+/g, '_');
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${safe}"`);
   res.setHeader('Cache-Control', 'no-store');
   res.send(Buffer.from(bytes));
-}
-
-// Null unless the proposal can be signed, so other PDFs carry no signing button.
-function signUrlFor(req, proposal) {
-  if (proposal.status !== 'sent' && proposal.status !== 'viewed') return null;
-  return `${originOf(req)}/portal/${proposal.token}#sign`;
 }
 
 const PORTAL_NOTICES = {
@@ -56,7 +45,7 @@ function createPortalRouter() {
   router.get('/:token/proposal.pdf', wrap(async (req, res) => {
     const found = openProposal(req);
     if (found.code !== 200) return res.status(found.code).type('html').send(renderMissing(found.code));
-    const bytes = await buildProposalPdf(found.proposal, signUrlFor(req, found.proposal));
+    const bytes = await proposalBytes(req, found.proposal);
     sendPdf(res, bytes, 'Prometheus-Proposal.pdf');
   }));
 
@@ -66,15 +55,7 @@ function createPortalRouter() {
     if (!found.proposal.source_pdf_path) return res.status(404).type('html').send(renderMissing(404));
     const full = safeJoin(req.app.locals.dataDir, found.proposal.source_pdf_path);
     if (!full || !fs.existsSync(full)) return res.status(404).type('html').send(renderMissing(404));
-    let bytes = fs.readFileSync(full);
-    const signUrl = signUrlFor(req, found.proposal);
-    if (signUrl) {
-      try {
-        bytes = await addSigningPage(bytes, signUrl);
-      } catch (err) {
-        console.error('Signing page skipped:', err.message);
-      }
-    }
+    const bytes = await sourceBytes(req, found.proposal);
     sendPdf(res, bytes, found.proposal.source_pdf_name || 'proposal.pdf');
   }));
 
@@ -227,16 +208,6 @@ function createPortalRouter() {
 
 function openProposal(req) {
   return findByToken(req.app.locals.db, req.params.token);
-}
-
-async function signedBytes(req, proposal) {
-  if (proposal.signed_pdf_path) {
-    const full = safeJoin(req.app.locals.dataDir, proposal.signed_pdf_path);
-    if (full && fs.existsSync(full)) return fs.readFileSync(full);
-  }
-  const bytes = await buildSignedPdf(proposal, proposal.signature, req.app.locals.dataDir);
-  storeSignedPdf(req.app.locals.db, req.app.locals.dataDir, proposal.id, bytes);
-  return bytes;
 }
 
 module.exports = { createPortalRouter };
