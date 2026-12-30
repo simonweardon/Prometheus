@@ -148,7 +148,7 @@ tr:hover td { background: rgba(255,255,255,0.02); }
 .row-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 
 label { display: block; margin: 0.9rem 0 0.3rem; color: var(--sand); font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; }
-input[type="text"], input[type="email"], input[type="password"], input[type="date"], input[type="number"], textarea, select {
+input:not([type]), input[type="text"], input[type="email"], input[type="password"], input[type="date"], input[type="number"], textarea, select {
   width: 100%;
   background: #100e0c;
   border: 1px solid var(--line);

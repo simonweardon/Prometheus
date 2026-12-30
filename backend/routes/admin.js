@@ -11,6 +11,7 @@ const {
   setStageStatus, addWorkEntry, deleteWorkEntry, attachmentForProposal,
   createInvoice, markPaid, voidInvoice, safeJoin, ATTACHMENT_EXT,
 } = require('../lib/store');
+const { issueSetupToken } = require('../lib/clientAccounts');
 const {
   ensureCsrfSession, requireAdmin, requireCsrf, rotateSession, clearSession,
   limiter, sessionSecret, configPage,
@@ -223,6 +224,23 @@ function createAdminRouter() {
   router.post('/proposals/:id/rotate', requireCsrf, (req, res) => {
     rotateToken(req.app.locals.db, Number(req.params.id));
     res.redirect(`/admin/proposals/${req.params.id}?notice=rotated`);
+  });
+
+  router.post('/proposals/:id/client-login', requireCsrf, (req, res) => {
+    const db = req.app.locals.db;
+    const proposal = loadProposal(db, Number(req.params.id));
+    if (!proposal) throw new HttpError(404, 'Proposal not found.');
+    const setupToken = issueSetupToken(db, proposal.client_email);
+    res.type('html').send(renderProposal({
+      csrf: req.session.csrf_token,
+      model: modelFromProposal(proposal),
+      errors: [],
+      proposal,
+      origin: originOf(req),
+      notice: 'Client login link created. Copy it now; it is shown only once.',
+      invoicePrefill: invoicePrefill(proposal, {}),
+      setupLink: `${originOf(req)}/portal/setup/${setupToken}`,
+    }));
   });
 
   router.post('/proposals/:id/void', requireCsrf, (req, res) => {

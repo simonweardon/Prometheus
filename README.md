@@ -68,6 +68,12 @@ cd backend && npm test
 
 Covers the signing flow (one signature, lock, hash, signed PDF, rejected edits), token access (unknown, revoked, rotated, and no cross-proposal invoice access), view counting and the first-view email, CSRF on admin posts, and invoice totals including outstanding after paid and void.
 
+## Client login and signing from the PDF
+
+On a proposal, **Create login setup link** makes a one-time link (7 days) for the client's email. They set a password of 12+ characters and then sign in at `/portal/login` to see every proposal sent to that email. Create another link to reset a password. Private proposal links still work without a login.
+
+While a proposal can be signed, its PDF has a "Click to review and sign" button that opens the signing page. Downloads of an uploaded PDF get an extra page with the same button; the stored original, which the signature hash covers, is not changed.
+
 ## Deploy on Railway
 
 Do this yourself. This repo does not create projects, databases, domains, or keys.

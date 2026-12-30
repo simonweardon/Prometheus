@@ -278,8 +278,17 @@ function renderProposal(options) {
           <a class="btn ghost" href="${escapeHtml(link)}">Open</a>
         </div>
       </div>
-      <p class="hint">No account and no password. The link is the key. Opening it while you are signed in here does not count as a client view.</p>
+      <p class="hint">No account or password needed. The link is the key. Opening it while you are signed in here does not count as a client view.</p>
       ${proposal.status === 'draft' ? '<p class="hint">This is still a draft. Add the scope and save — once it has a summary, a stage, a work row, or a PDF, the client can sign.</p>' : ''}
+      ${!proposal.revoked_at ? `<p><a class="btn ghost small" href="${escapeHtml(link)}/proposal.pdf">Proposal PDF</a>
+        ${proposal.source_pdf_name ? `<a class="btn ghost small" href="${escapeHtml(link)}/source.pdf">Attached PDF</a>` : ''}</p>
+      ${proposal.status === 'sent' || proposal.status === 'viewed' ? '<p class="hint">These PDFs include a “Click to review and sign” button. Issuing a new link stops the button in copies you already sent.</p>' : ''}` : ''}
+      <p class="kicker">Client login</p>
+      ${options.setupLink ? `<div class="linkbox grid-2">
+        <input id="setup-link" readonly value="${escapeHtml(options.setupLink)}">
+        <div class="row-actions" style="align-items:end"><button class="btn ghost" type="button" data-copy="#setup-link">Copy login setup link</button></div>
+      </div>` : `<form method="post" action="/admin/proposals/${proposal.id}/client-login"><input type="hidden" name="_csrf" value="${escapeHtml(csrf)}"><button class="btn ghost small" type="submit">Create login setup link</button></form>`}
+      <p class="hint">Send it only to ${escapeHtml(proposal.client_email)}. They choose a password, then sign in at ${escapeHtml(origin)}/portal/login. The link works once, for 7 days. Create another to reset a password.</p>
       <div class="stats">
         <div class="stat"><b>${proposal.view_count || 0}</b><span>Views</span></div>
         <div class="stat"><b style="font-size:1.15rem">${proposal.first_viewed_at ? escapeHtml(formatTimestamp(proposal.first_viewed_at)) : '—'}</b><span>First view</span></div>

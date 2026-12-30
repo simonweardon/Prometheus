@@ -8,6 +8,7 @@ const { provisionAdmin } = require('./db/adminUser');
 const { seedDemo } = require('./db/seed');
 const { attachSession } = require('./middleware/auth');
 const { createAdminRouter } = require('./routes/admin');
+const { createClientRouter } = require('./routes/client');
 const { createPortalRouter } = require('./routes/portal');
 const { createWebhookRouter } = require('./routes/webhooks');
 const { renderMissing } = require('./views/portalPage');
@@ -80,6 +81,7 @@ function createApp(options = {}) {
 
   app.get('/health', (req, res) => res.json({ status: 'ok' }));
   app.use('/admin', createAdminRouter());
+  app.use('/portal', createClientRouter());
   app.use('/portal', createPortalRouter());
 
   const marketing = process.env.MARKETING_HTML || path.join(__dirname, '..', 'First');
