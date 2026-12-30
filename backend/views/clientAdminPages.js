@@ -24,7 +24,7 @@ function button(csrf, action, label, klass = 'btn ghost small', extra = '') {
 }
 
 function statusPill(status) {
-  return `<span class="pill ${status === 'active' ? 'signed' : ''}">${escapeHtml(CLIENT_STATUSES[status] || status)}</span>`;
+  return `<span class="pill ${{ active: 'signed', lead: 'viewed' }[status] || ''}">${escapeHtml(CLIENT_STATUSES[status] || status)}</span>`;
 }
 
 function clientFields(client) {
@@ -41,11 +41,14 @@ function clientFields(client) {
       <div>${area('address', 'Billing address (printed on invoices)', client.address)}</div>
       <div><label for="status">Status</label><select id="status" name="status">
         ${Object.entries(CLIENT_STATUSES).map(([value, label]) => `<option value="${value}" ${client.status === value ? 'selected' : ''}>${label}</option>`).join('')}
-      </select><p class="hint">Paused and Past clients drop out of monthly billing reminders.</p></div>
+      </select><p class="hint">A lead becomes a current client automatically when they sign. Paused and Past clients drop out of monthly billing reminders.</p></div>
     </div>`;
 }
 
-function renderClientList({ clients, search, notice }) {
+function renderClientList({ clients, search, status, counts, notice }) {
+  const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+  const tabs = [['', 'All', total], ['lead', 'Leads', counts.lead], ['active', 'Current clients', counts.active], ['paused', 'Paused', counts.paused], ['past', 'Past', counts.past]]
+    .map(([value, label, n]) => `<a class="btn small ${value === status ? '' : 'ghost'}" ${value === status ? 'aria-current="page"' : ''} href="/admin/clients?status=${value}${search ? `&amp;q=${encodeURIComponent(search)}` : ''}">${label} (${n || 0})</a>`).join('');
   const rows = clients.map((client) => `<tr>
     <td><a class="rowlink" href="/admin/clients/${client.id}">${escapeHtml(client.company || client.name)}</a><div class="muted">${escapeHtml(client.name)} · ${escapeHtml(client.email)}</div></td>
     <td>${statusPill(client.status)}</td>
@@ -57,13 +60,15 @@ function renderClientList({ clients, search, notice }) {
     <p class="kicker">Admin</p>
     <h1>Clients</h1>
     ${noticeBanner(notice)}
+    <nav class="row-actions" aria-label="Filter by status">${tabs}</nav>
     <form method="get" action="/admin/clients" class="grid-2" style="margin:1rem 0">
+      ${status ? `<input type="hidden" name="status" value="${status}">` : ''}
       <input name="q" value="${escapeHtml(search)}" placeholder="Search name, company, or email" aria-label="Search clients">
-      <div class="row-actions"><button class="btn ghost" type="submit">Search</button><a class="btn" href="/admin/clients/new">New client</a></div>
+      <div class="row-actions"><button class="btn ghost" type="submit">Search</button><a class="btn" href="/admin/clients/new?status=${status || 'lead'}">New ${status && status !== 'lead' ? 'client' : 'lead'}</a></div>
     </form>
     <div class="table-scroll"><table>
       <thead><tr><th>Client</th><th>Status</th><th>Proposals</th><th>Outstanding</th><th>Last activity</th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="5">${search ? 'No clients match that search.' : 'No clients yet.'}</td></tr>`}</tbody>
+      <tbody>${rows || `<tr><td colspan="5">${search || status ? 'No one matches this view.' : 'No clients yet.'}</td></tr>`}</tbody>
     </table></div>`);
 }
 

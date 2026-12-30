@@ -1,7 +1,7 @@
 const { HttpError } = require('./httpError');
 const { loadProposal, saveProposal } = require('./store');
 
-const CLIENT_STATUSES = { lead: 'Lead', active: 'Active', paused: 'Paused', past: 'Past' };
+const CLIENT_STATUSES = { lead: 'Lead', active: 'Current client', paused: 'Paused', past: 'Past' };
 
 function today() {
   // en-CA formats as YYYY-MM-DD.
@@ -14,7 +14,11 @@ function getClient(db, id) {
   return db.prepare('SELECT * FROM clients WHERE id = ?').get(id) || null;
 }
 
-function listClients(db, search) {
+function countByStatus(db) {
+  return Object.fromEntries(db.prepare('SELECT status, COUNT(*) AS n FROM clients GROUP BY status').all().map((row) => [row.status, row.n]));
+}
+
+function listClients(db, search, status = '') {
   const term = `%${String(search || '').trim().replace(/[\\%_]/g, '\\$&')}%`;
   return db.prepare(`
     SELECT c.*,
@@ -25,9 +29,10 @@ function listClients(db, search) {
         WHERE p.client_id = c.id AND i.status = 'open' AND i.due_date < ?) AS overdue_cents,
       MAX(c.updated_at, COALESCE((SELECT MAX(p.updated_at) FROM proposals p WHERE p.client_id = c.id), '')) AS last_activity
     FROM clients c
-    WHERE c.name LIKE ? ESCAPE '\\' OR c.company LIKE ? ESCAPE '\\' OR c.email LIKE ? ESCAPE '\\'
+    WHERE (c.name LIKE ? ESCAPE '\\' OR c.company LIKE ? ESCAPE '\\' OR c.email LIKE ? ESCAPE '\\')
+      AND (? = '' OR c.status = ?)
     ORDER BY last_activity DESC, c.id DESC
-  `).all(today(), term, term, term);
+  `).all(today(), term, term, term, status, status);
 }
 
 // Creates or updates a client. Changing the email ends the old email's login,
@@ -165,6 +170,6 @@ function duplicateProposal(db, id) {
 }
 
 module.exports = {
-  CLIENT_STATUSES, today, getClient, listClients, saveClient, deleteClient, addNote, deleteNote,
+  CLIENT_STATUSES, countByStatus, today, getClient, listClients, saveClient, deleteClient, addNote, deleteNote,
   loadClientProfile, duplicateProposal,
 };

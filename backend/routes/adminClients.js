@@ -6,7 +6,7 @@ const { issueSetupToken } = require('../lib/clientAccounts');
 const { originOf } = require('../lib/proposalFiles');
 const { requireCsrf } = require('../middleware/auth');
 const {
-  listClients, saveClient, deleteClient, addNote, deleteNote, loadClientProfile,
+  CLIENT_STATUSES, countByStatus, listClients, saveClient, deleteClient, addNote, deleteNote, loadClientProfile,
 } = require('../lib/clients');
 const { renderClientList, renderNewClient, renderClientProfile } = require('../views/clientAdminPages');
 
@@ -37,13 +37,14 @@ function createAdminClientsRouter({ uploadAttachment }) {
 
   router.get('/', (req, res) => {
     const search = String(req.query.q || '').slice(0, 100);
+    const status = Object.hasOwn(CLIENT_STATUSES, req.query.status) ? req.query.status : '';
     res.type('html').send(renderClientList({
-      clients: listClients(req.app.locals.db, search), search, notice: NOTICES[req.query.notice] || '',
+      clients: listClients(req.app.locals.db, search, status), search, status, counts: countByStatus(req.app.locals.db), notice: NOTICES[req.query.notice] || '',
     }));
   });
 
   router.get('/new', (req, res) => {
-    res.type('html').send(renderNewClient({ csrf: req.session.csrf_token, client: { status: 'lead' }, errors: [] }));
+    res.type('html').send(renderNewClient({ csrf: req.session.csrf_token, client: { status: Object.hasOwn(CLIENT_STATUSES, req.query.status) ? req.query.status : 'lead' }, errors: [] }));
   });
 
   router.post('/', requireCsrf, (req, res) => {

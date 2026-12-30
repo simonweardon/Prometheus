@@ -112,6 +112,19 @@ describe('client profiles', { concurrency: 1 }, () => {
     assert.equal((await ctx.request(ctx.app).get(`/admin/clients/${mine}`)).headers.location, '/admin/login');
   });
 
+  test('leads and current clients are labelled and filtered', async () => {
+    await newClient('lead@label.example');
+    await newClient('current@label.example', { status: 'active' });
+    const leads = (await admin.get('/admin/clients?status=lead&q=label')).text;
+    assert.match(leads, /lead@label/);
+    assert.doesNotMatch(leads, /current@label/);
+    const current = (await admin.get('/admin/clients?status=active&q=label')).text;
+    assert.match(current, /current@label/);
+    assert.match(current, />Current client</);
+    assert.doesNotMatch(current, /lead@label/);
+    assert.match((await admin.get('/admin/clients?status=bogus&q=label')).text, /lead@label[\s\S]*current@label|current@label[\s\S]*lead@label/);
+  });
+
   test('emails stay unique and changing one ends the old login', async () => {
     const id = await newClient('before@crm.example');
     await newClient('taken@crm.example');
