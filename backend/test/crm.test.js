@@ -146,6 +146,9 @@ describe('client profiles', { concurrency: 1 }, () => {
     assert.deepEqual([rows[0].name, rows[0].phone, rows[0].status], ['New Name', '555', 'active']);
     assert.equal(rows[1].status, 'lead');
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM proposals WHERE client_id = ?').get(rows[0].id).n, 2);
+    const copy = new Database(`${file}.before-client-profiles`, { readonly: true });
+    assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM clients').get().n, 3);
+    assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM proposals').get().n, 2);
     const notes = db.prepare('SELECT body FROM client_notes').all();
     assert.equal(notes.length, 1);
     assert.match(notes[0].body, /Old Name/);

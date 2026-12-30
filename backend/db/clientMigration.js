@@ -1,3 +1,5 @@
+const fs = require('fs');
+
 function addColumn(db, table, column, definition) {
   const exists = db.prepare(`PRAGMA table_info(${table})`).all().some((row) => row.name === column);
   if (!exists) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
@@ -32,7 +34,18 @@ function mergeDuplicateClients(db) {
   }
 }
 
+// Copies the database beside itself once, before rows are first combined.
+function backupBeforeMerge(db) {
+  const upgraded = db.prepare('PRAGMA table_info(clients)').all().some((row) => row.name === 'address');
+  if (upgraded || db.memory || !db.prepare('SELECT 1 FROM clients LIMIT 1').get()) return;
+  const target = `${db.name}.before-client-profiles`;
+  if (fs.existsSync(target)) return;
+  db.prepare('VACUUM INTO ?').run(target);
+  console.log('Database copied before combining clients.');
+}
+
 function migrateClients(db) {
+  backupBeforeMerge(db);
   db.transaction(() => {
     addColumn(db, 'clients', 'address', "TEXT NOT NULL DEFAULT ''");
     const newStatus = addColumn(db, 'clients', 'status', "TEXT NOT NULL DEFAULT 'lead'");
