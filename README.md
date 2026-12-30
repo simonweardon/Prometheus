@@ -98,7 +98,7 @@ Required:
 | `ADMIN_NAME` | `Simon` |
 | `PUBLIC_BASE_URL` | `https://getprometheussolutions.com` |
 
-The image used to bake an admin password into the Dockerfile. That is removed. The old value is in git history, so treat it as public and do not reuse it. There are currently no custom variables on the service, which means that baked-in password is what production would have been using. Set a new one before the new image boots, or set it immediately after and let Railway restart: the admin row is created on startup only when `ADMIN_EMAIL` does not exist yet.
+The image used to bake an admin password into the Dockerfile. That is removed. The old value is in git history, so treat it as public and do not reuse it. There are currently no custom variables on the service, which means that baked-in password is what production would have been using. Set a new one before the new image boots, or set it immediately after and let Railway restart: the admin row is created on startup only when `ADMIN_EMAIL` does not exist yet. After that, change the password at `/admin/password`; editing `ADMIN_PASSWORD` does not change it.
 
 Email, when you want the first-open and signed notifications:
 

@@ -220,6 +220,27 @@ function renderLogin({ csrf, error }) {
   return shell({ title: 'Admin sign in — Prometheus', body });
 }
 
+function renderPassword({ csrf, email, error }) {
+  const input = (name, label, complete, attrs = '') => `<label for="${name}">${label}</label><input id="${name}" name="${name}" type="password" autocomplete="${complete}" ${attrs} required>`;
+  return shell({
+    title: 'Change password — Admin',
+    body: `<header class="topbar">${logo('/admin')}<div class="top-actions"><a href="/admin/clients">Clients</a><a href="/admin">Proposals</a></div></header>
+    <main class="wrap narrow">
+      <h1>Change password</h1>
+      ${error ? `<div class="error">${escapeHtml(error)}</div>` : ''}
+      <form method="post" action="/admin/password">
+        <input type="hidden" name="_csrf" value="${escapeHtml(csrf)}">
+        <input type="hidden" name="username" autocomplete="username" value="${escapeHtml(email)}">
+        ${input('current', 'Current password', 'current-password')}
+        ${input('password', 'New password (at least 12 characters)', 'new-password', 'minlength="12"')}
+        ${input('confirm', 'Repeat new password', 'new-password', 'minlength="12"')}
+        <p><button class="btn" type="submit">Change password</button></p>
+      </form>
+      <p class="hint">Any other devices will be signed out.</p>
+    </main>`,
+  });
+}
+
 function renderDashboard({ proposals, stats, notice, csrf }) {
   const rows = proposals.map((proposal) => {
     const sample = String(proposal.client_email || '').endsWith('.example') ? ' <span class="pill sample">Sample</span>' : '';
@@ -237,6 +258,7 @@ function renderDashboard({ proposals, stats, notice, csrf }) {
       <div class="top-actions">
         <a href="/admin/clients">Clients</a>
         <a href="/admin/proposals/new">New proposal</a>
+        <a href="/admin/password">Password</a>
         <a href="/">Site</a>
         <form method="post" action="/admin/logout" style="display:inline"><input type="hidden" name="_csrf" value="${escapeHtml(csrf)}"><button class="ghost small" type="submit">Log out</button></form>
       </div>
@@ -433,6 +455,7 @@ module.exports = {
   blankModel,
   modelFromProposal,
   renderLogin,
+  renderPassword,
   renderDashboard,
   renderProposal,
 };
