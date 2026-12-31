@@ -1,5 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
+const { rounds } = require('../db/adminUser');
+const { passwordProblem } = require('../lib/clientAccounts');
 const multer = require('multer');
 const { HttpError } = require('../lib/httpError');
 const { parseProposal, parseInvoice, parseWork } = require('../lib/formParse');
@@ -18,13 +20,14 @@ const {
   ensureCsrfSession, requireAdmin, requireCsrf, rotateSession, clearSession,
   limiter, sessionSecret, configPage,
 } = require('../middleware/auth');
-const { blankModel, modelFromProposal, renderLogin, renderDashboard, renderProposal } = require('../views/adminPages');
+const { blankModel, modelFromProposal, renderLogin, renderPassword, renderDashboard, renderProposal } = require('../views/adminPages');
 const { plusDays } = require('../views/shared');
 const fs = require('fs');
 
 const NOTICES = {
   saved: 'Proposal saved. Copy the client link and send it.',
   draft: 'Draft saved. The client can’t sign it, and it isn’t listed in their login, until you make it ready.',
+  password: 'Password changed. Any other devices were signed out.',
   duplicated: 'Copied into a new draft. Edit it, then make it ready.',
   revoked: 'Link revoked. That address no longer opens.',
   restored: 'Link restored.',
@@ -192,6 +195,29 @@ function createAdminRouter() {
       notice: noticeOf(req.query),
       csrf: req.session.csrf_token,
     }));
+  });
+
+  router.get('/password', (req, res) => {
+    res.type('html').send(renderPassword({ csrf: req.session.csrf_token, email: req.admin.email, error: '' }));
+  });
+
+  router.post('/password', limiter(8, 15 * 60 * 1000), requireCsrf, (req, res) => {
+    const db = req.app.locals.db;
+    const next = String(req.body.password || '');
+    const user = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.admin.id);
+    const error = bcrypt.compareSync(String(req.body.current || ''), user.password_hash)
+      ? passwordProblem(next, String(req.body.confirm || ''))
+      : 'Your current password is wrong.';
+    if (error) {
+      return res.status(400).type('html').send(renderPassword({ csrf: req.session.csrf_token, email: req.admin.email, error }));
+    }
+    const hash = bcrypt.hashSync(next, rounds());
+    db.transaction(() => {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.admin.id);
+      db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(req.admin.id);
+    })();
+    rotateSession(db, res, req.admin.id);
+    res.redirect('/admin?notice=password');
   });
 
   router.get('/proposals/new', (req, res) => {

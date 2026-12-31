@@ -9,7 +9,7 @@ function page(title, inner) {
   return shell({
     title: `${title} — Admin`,
     body: `<header class="topbar">${logo('/admin')}
-      <div class="top-actions"><a href="/admin/clients">Clients</a><a href="/admin">Proposals</a><a href="/">Site</a></div>
+      <div class="top-actions"><a href="/admin/clients">Clients</a><a href="/admin">Proposals</a><a href="/admin/password">Password</a><a href="/">Site</a></div>
     </header><main class="wrap">${inner}</main>`,
     script: ADMIN_SCRIPT,
   });
